@@ -26,15 +26,8 @@ present, and stores SQLite data in:
 ~/Library/Application Support/ping.me/ping.db
 ```
 
-By default the server binds to `0.0.0.0:8000`, so other LAN clients can reach it
-through:
-
-```text
-http://<mac-ip>:8000/
-```
-
-macOS may ask for firewall permission the first time the server accepts LAN
-traffic.
+The native runner binds to `127.0.0.1:8000`. Configure the
+[authenticated proxy profile](README.md#access-profiles) for LAN clients.
 
 ### Start automatically at login
 
@@ -74,18 +67,10 @@ address to macOS `ping`.
 
 Keep the native app running on port `8000`, then install the local URL helper:
 
-```bash
-scripts/install-macos-local-url.sh
-```
+The legacy Bonjour port forward is incompatible with the local access profile.
 
-This sets the Mac Bonjour name to `pingme.local` and installs a macOS `pf` rule
-that forwards HTTP port `80` on this Mac to the app on `127.0.0.1:8000`.
-
-Open:
-
-```text
-http://pingme.local/
-```
+For a named network URL, use the authenticated TLS proxy profile. For local
+access, use `http://127.0.0.1:8000/`.
 
 Remove the helper:
 
@@ -124,15 +109,8 @@ SQLite data in:
 %LOCALAPPDATA%\ping.me\ping.db
 ```
 
-By default the server binds to `0.0.0.0:8000`, so other LAN clients can reach it
-through:
-
-```text
-http://<windows-ip>:8000/
-```
-
-If Windows Firewall blocks inbound access, allow TCP port `8000` for the
-network profile you are using.
+The Windows runner binds to `127.0.0.1:8000`. Configure the
+[authenticated proxy profile](README.md#access-profiles) for LAN clients.
 
 ### Start automatically at user login
 
@@ -157,7 +135,7 @@ Override defaults with script parameters:
 ```powershell
 .\scripts\run-windows.ps1 -BindHost 127.0.0.1 -Port 8003
 .\scripts\run-windows.ps1 -DataDir "$env:USERPROFILE\ping-me-data"
-.\scripts\install-windows-task.ps1 -BindHost 0.0.0.0 -Port 8000
+.\scripts\install-windows-task.ps1 -BindHost 127.0.0.1 -Port 8000
 ```
 
 Native Windows interface discovery uses `Get-NetIPConfiguration`, so the hero

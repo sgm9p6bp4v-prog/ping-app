@@ -199,8 +199,11 @@ async def test_monitoring_rejects_packet_limit_above_cap(client: AsyncClient) ->
 
 
 async def test_monitoring_start_while_active_is_noop(client: AsyncClient) -> None:
-    first = (await client.post("/api/monitoring/start", json={"packet_limit": 3})).json()
-    second = (await client.post("/api/monitoring/start", json={"packet_limit": 1})).json()
+    await client.post("/api/hosts", json={"name": "a", "address": "192.0.2.1"})
+    with patch("netping.pinger.do_ping", AsyncMock(side_effect=asyncio.CancelledError)):
+        first = (await client.post("/api/monitoring/start", json={"packet_limit": 3})).json()
+        second = (await client.post("/api/monitoring/start", json={"packet_limit": 1})).json()
+        await client.post("/api/monitoring/stop")
 
     assert second["active"] is True
     assert second["limit_mode"] == first["limit_mode"] == "packets"

@@ -14,19 +14,19 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from anyio import CancelScope, create_task_group
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from .api import router as api_router
+from .access import AccessBoundary
+from .api import refresh_network, router as api_router
 from .config import get_settings
 from .monitoring import MonitoringController
-from .network import ping_binding_for_selection_async
 from .pinger import PingScheduler
 from .store import Store
 from .ws import WebSocketHub
@@ -79,7 +79,6 @@ async def lifespan(app: FastAPI):
         flush_max_batch=settings.write_flush_max_batch,
     )
     await store.open()
-    store.start_writer()
     hub = WebSocketHub()
     scheduler = PingScheduler(
         store,
@@ -87,10 +86,6 @@ async def lifespan(app: FastAPI):
         timeout_s=settings.ping_timeout_s,
         broadcaster=hub.broadcast,
     )
-    ping_interface, ping_source = await ping_binding_for_selection_async(
-        await store.get_setting("ping_interface", "auto")
-    )
-    scheduler.set_ping_interface(ping_interface, source_address=ping_source)
     # Pinger is NOT started here — boots PAUSED. Operator presses START in
     # the UI; MonitoringController handles the 30-min auto-stop timer.
     monitoring = MonitoringController(
@@ -100,6 +95,16 @@ async def lifespan(app: FastAPI):
     app.state.hub = hub
     app.state.scheduler = scheduler
     app.state.monitoring = monitoring
+    app.state.network_lock = asyncio.Lock()
+    app.state.network_checked_at = 0.0
+    app.state.network_snapshot = None
+    await refresh_network(app)
+    store.start_writer()
+
+    async def verify_binding(since: float) -> None:
+        await refresh_network(app, checked_after=since)
+
+    scheduler.check_binding = verify_binding
     # Reconcile lock is created here (not lazily in the API handler) so two
     # concurrent first-requests cannot race-create two separate locks.
     app.state.reconcile_lock = asyncio.Lock()
@@ -108,34 +113,29 @@ async def lifespan(app: FastAPI):
         _purge_loop(store, settings.sample_retention_days, settings.event_retention_days),
         name="retention-purge",
     )
+    network_task = asyncio.create_task(_network_loop(app), name="network-interface-refresh")
     try:
         yield
     finally:
         purge_task.cancel()
+        network_task.cancel()
         # Await the cancelled task so a mid-purge DELETE finishes/unwinds
         # before the store is closed underneath it (audit fix).
         with contextlib.suppress(asyncio.CancelledError):
             await purge_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await network_task
         await monitoring.shutdown()
         await store.close()
 
 
-def _ws_origin_allowed(origin: str, host_header: str | None, allowed: list[str]) -> bool:
-    """CSWSH guard: an Origin, when sent, must be same-host as the request
-    Host header or explicitly allowed via PING_CORS_ORIGINS."""
-    # "*" mirrors CORSMiddleware semantics: the operator opted into any origin.
-    if "*" in allowed or origin in allowed:
-        return True
-    # Deliberate: the same-host comparison is hostname-only (port and scheme
-    # ignored). This is a LAN tool, REST writes are CSRF-guarded, and
-    # PING_CORS_ORIGINS is the explicit allowlist for reverse-proxy setups
-    # where the upstream Host differs from the public name.
-    try:
-        origin_host = urlsplit(origin).hostname
-        request_host = urlsplit(f"//{host_header}").hostname if host_header else None
-    except ValueError:
-        return False
-    return origin_host is not None and origin_host == request_host
+async def _network_loop(app: FastAPI) -> None:
+    while True:
+        await asyncio.sleep(5)
+        try:
+            await refresh_network(app)
+        except Exception:
+            log.exception("network interface refresh failed")
 
 
 async def _purge_loop(store: Store, sample_days: int, event_days: int) -> None:
@@ -162,32 +162,48 @@ def create_app() -> FastAPI:
     )
     app.include_router(api_router)
 
+    app.add_middleware(
+        AccessBoundary,
+        proxy_token=settings.proxy_token.get_secret_value() if settings.proxy_token else None,
+        origins=settings.cors_origins,
+    )
+
+    release_file = Path(__file__).resolve().parents[2] / "release-id"
+    release = release_file.read_text().strip() if release_file.is_file() else "source"
+
+    @app.get("/healthz", include_in_schema=False)
+    async def health() -> JSONResponse:
+        store = getattr(app.state, "store", None)
+        ready = store is not None and store.writer_healthy()
+        return JSONResponse(
+            {"status": "ok" if ready else "not_ready", "release": release,
+             "writer": store.writer_status() if store is not None else None},
+            status_code=200 if ready else 503,
+        )
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
-        # Cross-Site WebSocket Hijacking guard: browsers always send Origin
-        # on WS handshakes — reject mismatches before accept. Absent Origin
-        # (curl, scripts, LAN tools) stays allowed (audit fix).
-        origin = ws.headers.get("origin")
-        if origin and not _ws_origin_allowed(
-            origin, ws.headers.get("host"), settings.cors_origins
-        ):
-            await ws.close(code=1008)  # policy violation
-            return
         hub: WebSocketHub = app.state.hub
-        await hub.connect(ws)
+        closed = await hub.connect(ws)
+
         try:
             # send snapshot of current hosts so reconnecting clients get state
             store: Store = app.state.store
             hosts = await store.list_hosts()
-            await hub.snapshot_to(ws, [{"type": "snapshot", "hosts": [h.to_dict() for h in hosts]}])
-            while True:
-                # client → server is currently empty; keep the connection open
-                # and ignore any incoming text/ping frames.
-                await ws.receive_text()
-        except WebSocketDisconnect:
-            pass
+            if not await hub.snapshot_to(ws, [{"type": "snapshot", "hosts": [h.to_dict() for h in hosts]}]):
+                return
+            async with create_task_group() as tasks:
+                async def stop_reading_when_closed() -> None:
+                    await closed.wait()
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(stop_reading_when_closed)
+                while (await ws.receive())["type"] != "websocket.disconnect":
+                    pass
+                tasks.cancel_scope.cancel()
         finally:
-            await hub.disconnect(ws)
+            with CancelScope(shield=True):
+                await hub.disconnect(ws)
 
     static_dir = Path(__file__).resolve().parent.parent.parent / "static"
     if static_dir.is_dir():

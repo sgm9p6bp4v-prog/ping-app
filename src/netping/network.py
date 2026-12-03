@@ -43,33 +43,36 @@ def interface_snapshot(selected_name: str | None = None) -> dict[str, Any]:
     OS routing table decides. ``active`` still reports the current default
     interface so the hero can show what the server is likely using.
     """
-    selected = normalize_interface_selection(selected_name)
+    configured = normalize_interface_selection(selected_name)
     interfaces = list_network_interfaces()
     by_name = {iface.name: iface for iface in interfaces}
-    default_name = detect_default_interface()
-    if selected != AUTO_INTERFACE and selected not in by_name:
-        selected = AUTO_INTERFACE
+    default_iface = next((iface for iface in interfaces if iface.is_default), None)
+    default_name = default_iface.name if default_iface else None
+    selected = configured if configured in by_name else AUTO_INTERFACE
 
     active_name = default_name if selected == AUTO_INTERFACE else selected
     active_iface = by_name.get(active_name) if active_name else None
-    if active_iface is None and selected != AUTO_INTERFACE:
-        active_iface = by_name.get(selected)
 
     auto_label = "auto"
     if default_name:
         auto_label = f"auto · {default_name}"
-        default_iface = by_name.get(default_name)
-        if default_iface and default_iface.addresses:
+        if default_iface.addresses:
             auto_label = f"{auto_label} · {default_iface.addresses[0]}"
 
     return {
+        "configured": configured,
         "selected": selected,
+        "fallback": configured != selected,
         "active": active_iface.to_dict() if active_iface else None,
+        "binding": {
+            "interface": None if selected == AUTO_INTERFACE else selected,
+            "source_address": _binding_address(by_name[selected].addresses) if selected != AUTO_INTERFACE else None,
+        },
         "interfaces": [
             {
                 "name": AUTO_INTERFACE,
                 "label": auto_label,
-                "addresses": active_iface.addresses if active_iface else [],
+                "addresses": default_iface.addresses if default_iface else [],
                 "is_default": True,
                 "is_loopback": False,
             },
@@ -108,10 +111,8 @@ def normalize_interface_selection(name: str | None) -> str:
 
 def ping_binding_for_selection(selected_name: str | None) -> tuple[str | None, str | None]:
     """Return ``(interface_name, source_address)`` for the ping scheduler."""
-    selected = normalize_interface_selection(selected_name)
-    if selected == AUTO_INTERFACE:
-        return None, None
-    return selected, source_address_for_interface(selected)
+    binding = interface_snapshot(selected_name)["binding"]
+    return binding["interface"], binding["source_address"]
 
 
 def list_network_interfaces() -> list[NetworkInterface]:
@@ -162,7 +163,10 @@ def source_address_for_interface(name: str | None) -> str | None:
     selected = normalize_interface_selection(name)
     if selected == AUTO_INTERFACE:
         return None
-    addresses = _interface_address_map().get(selected, [])
+    return _binding_address(_interface_address_map().get(selected, []))
+
+
+def _binding_address(addresses: list[str]) -> str | None:
     for address in addresses:
         if not address.startswith(("127.", "169.254.")):
             return address

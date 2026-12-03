@@ -25,28 +25,18 @@ publishing and ICMP capability.
 
 ## Start On macOS
 
+The container port is published on Mac loopback. The app sees a bridge peer,
+so this profile requires the [authenticated proxy settings](README.md#access-profiles).
+Populate `PING_PROXY_TOKEN` and `PING_CORS_ORIGINS` through the operator's
+protected Compose environment. Point the authenticated Mac-side proxy at
+`127.0.0.1:8000` and open the configured proxy origin in the browser.
+
 ```bash
 docker compose -f compose.macos.yaml up --build
 ```
 
-Run in the background:
-
-```bash
-docker compose -f compose.macos.yaml up -d --build
-```
-
-Open:
-
-```text
-http://127.0.0.1:8000/
-```
-
-If port `8000` is already in use on the Mac:
-
-```bash
-PING_MACOS_HTTP_PORT=8003 docker compose -f compose.macos.yaml up --build
-# open http://127.0.0.1:8003/
-```
+Set `PING_MACOS_HTTP_PORT` when the default upstream port is occupied. Prefer
+the native macOS runner for a local dashboard without a reverse proxy.
 
 Inspect:
 
@@ -90,9 +80,9 @@ docker compose -f compose.macos.yaml down -v
 ## Quick Verification
 
 ```bash
-docker compose -f compose.macos.yaml config
+docker compose -f compose.macos.yaml config --quiet
 docker compose -f compose.macos.yaml up -d --build
-curl -fsS http://127.0.0.1:8000/api/info
+docker compose -f compose.macos.yaml ps
 docker compose -f compose.macos.yaml exec -T ping-app ping -c 1 -W 1 127.0.0.1
 docker compose -f compose.macos.yaml exec -T ping-app test -f /var/lib/ping-app/ping.db
 docker compose -f compose.macos.yaml down

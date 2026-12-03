@@ -36,12 +36,12 @@ export const api = {
     return json("GET", `/api/events${q ? "?" + q : ""}`);
   },
   listGroups:       () => json("GET", "/api/groups"),
-  updateGroup:      (name, data) => json("PATCH", `/api/groups/${encodeURIComponent(name)}`, data),
-  deleteGroup:      (name) => json("DELETE", `/api/groups/${encodeURIComponent(name)}`),
-  listGroupCidrs:   (name) => json("GET", `/api/groups/${encodeURIComponent(name)}/cidrs`),
-  addGroupCidr:     (name, cidr) => json("POST", `/api/groups/${encodeURIComponent(name)}/cidrs`, { cidr }),
+  updateGroup:      (name, data) => json("PATCH", `/api/groups?${new URLSearchParams({name})}`, data),
+  deleteGroup:      (name) => json("DELETE", `/api/groups?${new URLSearchParams({name})}`),
+  listGroupCidrs:   (name) => json("GET", `/api/group-cidrs?${new URLSearchParams({name})}`),
+  addGroupCidr:     (name, cidr) => json("POST", `/api/group-cidrs?${new URLSearchParams({name})}`, { cidr }),
   deleteGroupCidr:  (name, cidr) =>
-    json("DELETE", `/api/groups/${encodeURIComponent(name)}/cidrs?cidr=${encodeURIComponent(cidr)}`),
+    json("DELETE", `/api/group-cidrs?${new URLSearchParams({name, cidr})}`),
   listSuggestions:  () => json("GET", "/api/suggestions"),
   acceptSuggestion: (host_id, group_name) =>
     json("POST", "/api/suggestions/accept", { host_id, group_name }),

@@ -6,7 +6,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/src \
-    PING_BIND_HOST=0.0.0.0 \
+    PING_BIND_HOST=127.0.0.1 \
     PING_PORT=8000 \
     PING_DB_PATH=/var/lib/ping-app/ping.db
 
@@ -39,4 +39,4 @@ USER ping-app
 EXPOSE 8000
 
 # `exec` makes uvicorn PID 1 so it receives SIGTERM directly on `docker stop`.
-CMD ["sh", "-c", "exec uvicorn netping.app:app --host ${PING_BIND_HOST:-0.0.0.0} --port ${PING_PORT:-8000}"]
+CMD ["sh", "-c", "exec uvicorn netping.app:app --host ${PING_BIND_HOST:-127.0.0.1} --port ${PING_PORT:-8000} --no-proxy-headers"]

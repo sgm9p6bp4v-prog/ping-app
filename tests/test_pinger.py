@@ -159,7 +159,7 @@ async def test_scheduler_reconcile_restarts_task_on_address_change(store: Store)
         sched.reconcile(await store.list_hosts())
         await asyncio.sleep(0.05)
         assert sched._tasks[h.id] is not task_before
-        assert sched._signatures[h.id] == ("2.2.2.2", 1.0, None, None)
+        assert sched._signatures[h.id] == ("2.2.2.2", 2, 1.0, None, None)
 
         # change interval — reconcile should cancel + respawn
         task_mid = sched._tasks[h.id]
@@ -167,7 +167,7 @@ async def test_scheduler_reconcile_restarts_task_on_address_change(store: Store)
         sched.reconcile(await store.list_hosts())
         await asyncio.sleep(0.05)
         assert sched._tasks[h.id] is not task_mid
-        assert sched._signatures[h.id] == ("2.2.2.2", 2.0, None, None)
+        assert sched._signatures[h.id] == ("2.2.2.2", 2, 2.0, None, None)
 
         # no change — reconcile should NOT respawn
         task_after = sched._tasks[h.id]
@@ -253,5 +253,5 @@ async def test_scheduler_reconcile_restarts_task_on_interface_change(store: Stor
         await asyncio.sleep(0.05)
 
         assert sched._tasks[h.id] is not task_before
-        assert sched._signatures[h.id] == ("1.1.1.1", 1.0, "eth0", "192.168.1.20")
+        assert sched._signatures[h.id] == ("1.1.1.1", 1, 1.0, "eth0", "192.168.1.20")
         await sched.stop()

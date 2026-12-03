@@ -11,6 +11,7 @@ import ipaddress
 import platform
 import re
 import socket
+import time
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -18,7 +19,8 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__, network
-from .store import Host, Store
+from .monitoring import NoMonitoringTargetsError
+from .store import Host, HostCapacityError, Store, validate_group_name
 from .ws import WebSocketHub
 
 # RFC 1123 hostname (lenient) — labels of 1..63 chars, dots between.
@@ -73,6 +75,11 @@ class HostIn(BaseModel):
     def _addr(cls, v: str) -> str:
         return _validate_address(v)
 
+    @field_validator("group_name")
+    @classmethod
+    def _group(cls, value: str) -> str:
+        return validate_group_name(value)
+
 
 class HostPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -85,6 +92,11 @@ class HostPatch(BaseModel):
     @classmethod
     def _addr(cls, v: str | None) -> str | None:
         return None if v is None else _validate_address(v)
+
+    @field_validator("group_name")
+    @classmethod
+    def _group(cls, value: str | None) -> str | None:
+        return None if value is None else validate_group_name(value)
 
 
 class MonitoringStartIn(BaseModel):
@@ -108,14 +120,12 @@ def _hub(request: Request) -> WebSocketHub:
 
 def _detect_lan_ip() -> str:
     """UDP-probe trick to find the routable LAN IP without sending traffic."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.255.255.255", 1))
+            return sock.getsockname()[0]
     except OSError:
         return "unavailable"
-    finally:
-        s.close()
 
 
 router = APIRouter()
@@ -137,7 +147,10 @@ async def monitoring_start(
 ) -> dict[str, Any]:
     if payload is None:
         return await _monitoring(request).start()
-    return await _monitoring(request).start(packet_limit=payload.packet_limit)
+    try:
+        return await _monitoring(request).start(packet_limit=payload.packet_limit)
+    except NoMonitoringTargetsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/api/monitoring/stop")
@@ -173,37 +186,60 @@ async def list_hosts(request: Request) -> list[dict[str, Any]]:
 
 @router.get("/api/network/interfaces")
 async def network_interfaces(request: Request) -> dict[str, Any]:
-    selected = await _store(request).get_setting("ping_interface", "auto")
-    return await network.interface_snapshot_async(selected)
+    return await refresh_network(request.app)
 
 
 @router.patch("/api/network/interface")
 async def patch_network_interface(
     payload: NetworkInterfacePatch, request: Request
 ) -> dict[str, Any]:
-    selected = network.normalize_interface_selection(payload.name)
-    interfaces = await network.list_network_interfaces_async()
-    available = {iface.name for iface in interfaces}
-    if selected != network.AUTO_INTERFACE and selected not in available:
-        raise HTTPException(status_code=422, detail="network interface not available")
-    await _store(request).set_setting("ping_interface", selected)
-    ping_interface, ping_source = await network.ping_binding_for_selection_async(selected)
-    scheduler = getattr(request.app.state, "scheduler", None)
-    if scheduler is not None:
-        scheduler.set_ping_interface(ping_interface, source_address=ping_source)
-        await _reconcile(request)
-    return await network.interface_snapshot_async(selected)
+    snapshot = await refresh_network(request.app, selection=payload.name)
+    await _reconcile(request)
+    return snapshot
+
+
+async def refresh_network(
+    app: Any, *, selection: str | None = None, checked_after: float | None = None
+) -> dict[str, Any]:
+    state = app.state
+    # A standalone router (without the production lifespan) still supports reads.
+    if not hasattr(state, "network_lock"):
+        state.network_lock = asyncio.Lock()
+        state.network_checked_at = 0.0
+        state.network_snapshot = None
+    async with state.network_lock:
+        # Concurrent failed attempts share one check taken after they started.
+        if checked_after is not None and state.network_checked_at >= checked_after:
+            return state.network_snapshot
+        store = state.store
+        configured = (
+            network.normalize_interface_selection(selection)
+            if selection is not None else await store.get_setting("ping_interface", "auto")
+        )
+        checked_at = time.monotonic()
+        snapshot = await network.interface_snapshot_async(configured)
+        if selection is not None:
+            if snapshot["fallback"]:
+                raise HTTPException(status_code=422, detail="network interface not available")
+            await store.set_setting("ping_interface", configured)
+        binding = snapshot["binding"]
+        scheduler = getattr(state, "scheduler", None)
+        if scheduler is not None:
+            scheduler.set_ping_interface(binding["interface"], source_address=binding["source_address"])
+        previous = state.network_snapshot
+        state.network_snapshot = snapshot
+        state.network_checked_at = checked_at
+        if previous is not None and previous != snapshot:
+            await state.hub.broadcast({"type": "network_interface", "snapshot": snapshot})
+        return snapshot
 
 
 @router.post("/api/hosts", status_code=status.HTTP_201_CREATED)
 async def create_host(payload: HostIn, request: Request) -> dict[str, Any]:
-    existing = await _store(request).list_hosts()
-    if len(existing) >= HOST_CAP:
-        raise HTTPException(
-            status_code=409,
-            detail=f"host cap reached ({HOST_CAP}); delete an existing host or raise the cap",
-        )
-    h = await _store(request).create_host(**payload.model_dump())
+    try:
+        h = await _store(request).create_host(max_hosts=HOST_CAP, **payload.model_dump())
+    except HostCapacityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await _broadcast_host_event(request, "host_created", h)
     await _reconcile(request)
     return h.to_dict()
@@ -244,17 +280,41 @@ async def history(
     since: datetime | None = None,
     until: datetime | None = None,
     limit: int = Query(default=10_000, ge=1, le=HISTORY_MAX_LIMIT),
+    target_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> dict[str, Any]:
-    if await _store(request).get_host(host_id) is None:
+    store = _store(request)
+    host = await store.get_host(host_id)
+    if host is None:
         raise HTTPException(status_code=404, detail="host not found")
-    rows = await _store(request).history(host_id, since=since, until=until, limit=limit)
-    return {"host_id": host_id, "samples": rows, "count": len(rows)}
+    version = host.target_version if target_version is None else target_version
+    address = host.address
+    if version != host.target_version:
+        target = next((row for row in await store.targets(host_id) if row["version"] == version), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="target version not found")
+        address = target["address"]
+    rows = await store.history(host_id, since=since, until=until, limit=limit, target_version=version)
+    return {"host_id": host_id, "target_version": version, "target_address": address,
+            "samples": rows, "count": len(rows)}
+
+
+@router.get("/api/hosts/{host_id}/targets")
+async def host_targets(host_id: int, request: Request) -> list[dict[str, Any]]:
+    store = _store(request)
+    if await store.get_host(host_id) is None:
+        raise HTTPException(status_code=404, detail="host not found")
+    return await store.targets(host_id)
 
 
 class GroupPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     enabled: bool | None = None
     collapsed: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return None if value is None else validate_group_name(value)
 
 
 class CidrIn(BaseModel):
@@ -312,6 +372,7 @@ async def list_groups(request: Request) -> list[dict[str, Any]]:
     return [g.to_dict() for g in await _store(request).list_groups()]
 
 
+@router.patch("/api/groups")
 @router.patch("/api/groups/{name}")
 async def patch_group(name: str, payload: GroupPatch, request: Request) -> dict[str, Any]:
     fields = {k: v for k, v in payload.model_dump().items() if v is not None}
@@ -331,7 +392,10 @@ async def patch_group(name: str, payload: GroupPatch, request: Request) -> dict[
         await _reconcile(request)
         name = g.name
     if fields:
-        g = await _store(request).update_group(name, **fields)
+        try:
+            g = await _store(request).update_group(name, **fields)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     elif new_name is None:
         g = await _store(request).update_group(name)
     if g is None:
@@ -343,6 +407,7 @@ async def patch_group(name: str, payload: GroupPatch, request: Request) -> dict[
     return g.to_dict()
 
 
+@router.delete("/api/groups", status_code=status.HTTP_204_NO_CONTENT)
 @router.delete("/api/groups/{name}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_group(name: str, request: Request) -> None:
     host_ids = await _store(request).delete_group(name)
@@ -354,14 +419,19 @@ async def delete_group(name: str, request: Request) -> None:
     await _reconcile(request)
 
 
+@router.get("/api/group-cidrs")
 @router.get("/api/groups/{name}/cidrs")
 async def list_group_cidrs(name: str, request: Request) -> list[str]:
     return await _store(request).list_group_cidrs(name)
 
 
+@router.post("/api/group-cidrs", status_code=status.HTTP_201_CREATED)
 @router.post("/api/groups/{name}/cidrs", status_code=status.HTTP_201_CREATED)
 async def add_group_cidr(name: str, payload: CidrIn, request: Request) -> dict[str, Any]:
-    await _store(request).add_group_cidr(name, payload.cidr)
+    try:
+        await _store(request).add_group_cidr(name, payload.cidr)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await _hub(request).broadcast({
         "type": "group_cidrs_changed", "group_name": name,
         "cidrs": await _store(request).list_group_cidrs(name),
@@ -369,6 +439,7 @@ async def add_group_cidr(name: str, payload: CidrIn, request: Request) -> dict[s
     return {"group_name": name, "cidr": payload.cidr}
 
 
+@router.delete("/api/group-cidrs", status_code=status.HTTP_204_NO_CONTENT)
 @router.delete("/api/groups/{name}/cidrs", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_group_cidr(
     name: str, request: Request, cidr: str = Query(min_length=1, max_length=64)
@@ -428,8 +499,11 @@ async def events(
     request: Request,
     host_id: int | None = None,
     limit: int = Query(default=200, ge=1, le=EVENTS_MAX_LIMIT),
+    target_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> list[dict[str, Any]]:
-    return await _store(request).events(host_id, limit=limit)
+    if target_version is not None and host_id is None:
+        raise HTTPException(status_code=422, detail="target_version requires host_id")
+    return await _store(request).events(host_id, limit=limit, target_version=target_version)
 
 
 # ---- helpers ---------------------------------------------------------------

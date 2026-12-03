@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { escapeHtml, escapeAttr } from "./util.js";
+import { t } from "./i18n.js";
 
 const triggerEl = document.getElementById("hero-interface-trigger");
 const labelEl = document.getElementById("hero-host-target");
@@ -27,12 +28,17 @@ export async function initNetworkInterface() {
 export async function refreshNetworkInterface() {
   if (!triggerEl || !labelEl || !menuEl) return;
   try {
-    snapshot = await api.networkInterfaces();
-    renderNetworkInterface();
+    onNetworkSnapshot(await api.networkInterfaces());
   } catch (err) {
     console.warn("network interface refresh failed", err);
     labelEl.textContent = "interface unavailable";
   }
+}
+
+export function onNetworkSnapshot(value) {
+  if (!triggerEl || !labelEl || !menuEl) return;
+  snapshot = value;
+  renderNetworkInterface();
 }
 
 function renderNetworkInterface() {
@@ -79,7 +85,10 @@ function heroLabel(data) {
   const selected = data.selected ?? "auto";
   const selectedOption = data.interfaces.find((item) => item.name === selected);
   if (selected === "auto") {
-    return selectedOption?.label ?? "auto";
+    const label = selectedOption?.label ?? "auto";
+    return data.fallback
+      ? t("ping.interface_fallback").replace("{interface}", data.configured).replace("{active}", label)
+      : label;
   }
   return selectedOption?.label ?? data.active?.label ?? selected;
 }

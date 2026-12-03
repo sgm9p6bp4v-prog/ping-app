@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS hosts (
   group_name   TEXT    NOT NULL DEFAULT 'default',
   interval_s   REAL    NOT NULL DEFAULT 1.0,
   enabled      INTEGER NOT NULL DEFAULT 1,
+  target_version INTEGER NOT NULL DEFAULT 1,
   created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS samples (
   rtt_ms   REAL,
   success  INTEGER NOT NULL,
   error    TEXT,
+  target_version INTEGER NOT NULL DEFAULT 1,
   FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
 );
 
@@ -63,11 +66,20 @@ CREATE TABLE IF NOT EXISTS events (
   ts       TEXT    NOT NULL,
   type     TEXT    NOT NULL,
   message  TEXT,
+  target_version INTEGER NOT NULL DEFAULT 1,
   FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_host_ts ON events(host_id, ts);
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+
+CREATE TABLE IF NOT EXISTS host_targets (
+  host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  address TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  PRIMARY KEY (host_id, version)
+);
 
 CREATE TABLE IF NOT EXISTS groups (
   name       TEXT    PRIMARY KEY,
@@ -108,17 +120,39 @@ PURGE_CHUNK_ROWS = 50_000
 # batched executemany flush path and the per-row FK-violation fallback, so the
 # two statements (and their param tuples) can never drift apart.
 _SAMPLES_INSERT_SQL = (
-    "INSERT INTO samples (host_id, ts, rtt_ms, success, error) VALUES (?, ?, ?, ?, ?)"
+    "INSERT INTO samples (host_id, ts, rtt_ms, success, error, target_version) VALUES (?, ?, ?, ?, ?, ?)"
 )
-_EVENTS_INSERT_SQL = "INSERT INTO events (host_id, ts, type, message) VALUES (?, ?, ?, ?)"
+_EVENTS_INSERT_SQL = (
+    "INSERT INTO events (host_id, ts, type, message, target_version) VALUES (?, ?, ?, ?, ?)"
+)
+_ENSURE_GROUP = "INSERT OR IGNORE INTO groups (name, enabled, collapsed) VALUES (?, 1, 0)"
+
+
+def validate_group_name(value: str) -> str:
+    has_control = any(ord(char) < 32 or ord(char) == 127 for char in value)
+    if not value.strip() or len(value) > 80 or has_control:
+        raise ValueError("invalid group name")
+    return value
+
+
+async def _ensure_group(db: aiosqlite.Connection, name: str) -> None:
+    try:
+        validate_group_name(name)
+    except ValueError:
+        # Older stores may already contain names outside the new write contract.
+        async with db.execute("SELECT 1 FROM groups WHERE name = ?", (name,)) as cur:
+            if await cur.fetchone() is not None:
+                return
+        raise
+    await db.execute(_ENSURE_GROUP, (name,))
 
 
 def _sample_params(s: Sample) -> tuple[Any, ...]:
-    return (s.host_id, s.ts, s.rtt_ms, int(s.success), s.error)
+    return (s.host_id, s.ts, s.rtt_ms, int(s.success), s.error, s.target_version)
 
 
 def _event_params(e: Event) -> tuple[Any, ...]:
-    return (e.host_id, e.ts, e.type, e.message)
+    return (e.host_id, e.ts, e.type, e.message, e.target_version)
 
 
 def utcnow_iso() -> str:
@@ -135,6 +169,10 @@ def _query_ts(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+class HostCapacityError(ValueError):
+    """The configured host roster is full."""
+
+
 @dataclass(slots=True)
 class Host:
     id: int
@@ -144,6 +182,7 @@ class Host:
     interval_s: float
     enabled: bool
     created_at: str
+    target_version: int = 1
 
     @classmethod
     def from_row(cls, row: sqlite3.Row | aiosqlite.Row) -> Host:
@@ -155,6 +194,7 @@ class Host:
             interval_s=row["interval_s"],
             enabled=bool(row["enabled"]),
             created_at=row["created_at"],
+            target_version=row["target_version"],
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -166,6 +206,7 @@ class Host:
             "interval_s": self.interval_s,
             "enabled": self.enabled,
             "created_at": self.created_at,
+            "target_version": self.target_version,
         }
 
 
@@ -176,6 +217,7 @@ class Sample:
     rtt_ms: float | None
     success: bool
     error: str | None
+    target_version: int = 1
 
 
 @dataclass(slots=True)
@@ -184,6 +226,11 @@ class Event:
     ts: str
     type: str
     message: str | None
+    target_version: int = 1
+
+
+_QueuedSample = tuple[float, Sample]
+_QueuedEvent = tuple[float, Event]
 
 
 @dataclass(slots=True)
@@ -214,13 +261,22 @@ class Store:
     ) -> None:
         self.db_path = db_path
         self.flush_interval_s = flush_interval_s
+        if flush_max_batch < 1:
+            raise ValueError("flush_max_batch must be positive")
         self.flush_max_batch = flush_max_batch
-        self._sample_buf: list[Sample] = []
-        self._event_buf: list[Event] = []
+        self._max_buffer = flush_max_batch * 8
+        self._prefer_events = False
+        self._dropped_rows = 0
+        self._last_flush: str | None = None
+        self._sample_buf: list[_QueuedSample] = []
+        self._event_buf: list[_QueuedEvent] = []
+        self._inflight: tuple[list[_QueuedSample], list[_QueuedEvent]] = ([], [])
         self._buf_lock = asyncio.Lock()
+        self._flush_lock = asyncio.Lock()
         self._writer_task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._flush_failures = 0
+        self._write_failed = False
 
     # ---- lifecycle -----------------------------------------------------------
 
@@ -228,6 +284,33 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with self._conn() as db:
             await db.executescript(SCHEMA_SQL)
+            await db.execute("BEGIN IMMEDIATE")
+            migrated = False
+            for table in ("hosts", "samples", "events"):
+                async with db.execute(f"PRAGMA table_info({table})") as cur:
+                    columns = {row["name"] for row in await cur.fetchall()}
+                if "target_version" not in columns:
+                    await db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN target_version INTEGER NOT NULL DEFAULT 1"
+                    )
+                    migrated = True
+            if migrated:
+                # Legacy rows can only be attributed to the address known when the
+                # database was upgraded. Subsequent address changes have distinct IDs.
+                await db.execute(
+                    "INSERT OR IGNORE INTO host_targets (host_id, version, address, changed_at) "
+                    "SELECT id, target_version, address, ? FROM hosts",
+                    (utcnow_iso(),),
+                )
+                await db.execute(
+                    "INSERT OR IGNORE INTO groups (name, enabled, collapsed) "
+                    "SELECT DISTINCT group_name, 1, 0 FROM hosts"
+                )
+            for table in ("samples", "events"):
+                await db.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{table}_target_ts "
+                    f"ON {table}(host_id, target_version, ts)"
+                )
             await db.commit()
 
     async def close(self) -> None:
@@ -235,8 +318,37 @@ class Store:
             self._stop.set()
             await self._writer_task
             self._writer_task = None
-        # final flush
-        await self._flush_now()
+        # Bounded by the buffer capacity. On the first failed shutdown write,
+        # report the retained backlog instead of silently abandoning it.
+        for _ in range(8):
+            if not self._backlog():
+                break
+            await self._flush_now()
+            if self._write_failed:
+                break
+        if self._backlog():
+            logging.getLogger(__name__).error("shutdown with %d unwritten rows", self._backlog())
+            raise RuntimeError("final database flush failed")
+
+    def _backlog(self) -> int:
+        return sum(len(rows) for rows in (self._sample_buf, self._event_buf, *self._inflight))
+
+    def writer_healthy(self) -> bool:
+        oldest = min(
+            (rows[0][0] for rows in (self._sample_buf, self._event_buf, *self._inflight) if rows),
+            default=None,
+        )
+        return (
+            self._writer_task is not None
+            and not self._writer_task.done()
+            and not self._write_failed
+            and self._dropped_rows == 0
+            and self._backlog() < self._max_buffer
+            and (oldest is None or time.monotonic() - oldest < max(5.0, self.flush_interval_s * 4))
+        )
+
+    def writer_status(self) -> dict[str, int | str | None]:
+        return {"last_flush": self._last_flush, "backlog": self._backlog(), "dropped": self._dropped_rows}
 
     def start_writer(self) -> None:
         if self._writer_task is None:
@@ -264,12 +376,14 @@ class Store:
     # ---- connection helper ---------------------------------------------------
 
     @asynccontextmanager
-    async def _conn(self) -> AsyncIterator[aiosqlite.Connection]:
-        db = await aiosqlite.connect(self.db_path)
+    async def _conn(self, *, read_only: bool = False) -> AsyncIterator[aiosqlite.Connection]:
+        target = self.db_path.resolve().as_uri() + "?mode=ro" if read_only else self.db_path
+        db = await aiosqlite.connect(target, uri=read_only)
         try:
             db.row_factory = aiosqlite.Row
-            await db.execute("PRAGMA journal_mode=WAL")
-            await db.execute("PRAGMA synchronous=NORMAL")
+            if not read_only:
+                await db.execute("PRAGMA journal_mode=WAL")
+                await db.execute("PRAGMA synchronous=NORMAL")
             await db.execute("PRAGMA foreign_keys=ON")
             # Explicit busy timeout so short write-lock contention (e.g. the
             # retention purge) waits instead of failing the writer flush.
@@ -284,7 +398,7 @@ class Store:
         async with (
             self._conn() as db,
             db.execute(
-                "SELECT id, name, address, group_name, interval_s, enabled, created_at "
+                "SELECT id, name, address, group_name, interval_s, enabled, created_at, target_version "
                 "FROM hosts ORDER BY group_name, name"
             ) as cur,
         ):
@@ -295,7 +409,7 @@ class Store:
         async with (
             self._conn() as db,
             db.execute(
-                "SELECT id, name, address, group_name, interval_s, enabled, created_at "
+                "SELECT id, name, address, group_name, interval_s, enabled, created_at, target_version "
                 "FROM hosts WHERE id = ?",
                 (host_id,),
             ) as cur,
@@ -311,41 +425,41 @@ class Store:
         group_name: str = "default",
         interval_s: float = 1.0,
         enabled: bool = True,
+        max_hosts: int | None = None,
     ) -> Host:
         async with self._conn() as db:
+            if max_hosts is not None:
+                await db.execute("BEGIN IMMEDIATE")
+                async with db.execute("SELECT COUNT(*) FROM hosts") as count:
+                    row = await count.fetchone()
+                if row is not None and row[0] >= max_hosts:
+                    raise HostCapacityError(f"host cap reached ({max_hosts})")
             # Ensure the group row exists so the operator can toggle it later.
-            await db.execute(
-                "INSERT OR IGNORE INTO groups (name, enabled, collapsed) VALUES (?, 1, 0)",
-                (group_name,),
-            )
+            await _ensure_group(db, group_name)
             cur = await db.execute(
                 "INSERT INTO hosts (name, address, group_name, interval_s, enabled) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (name, address, group_name, interval_s, int(enabled)),
             )
-            await db.commit()
             host_id = cur.lastrowid
-        assert host_id is not None  # successful INSERT always sets lastrowid
-        host = await self.get_host(host_id)
-        assert host is not None
-        return host
+            await db.execute(
+                "INSERT INTO host_targets (host_id, version, address, changed_at) "
+                "SELECT id, target_version, address, created_at FROM hosts WHERE id = ?",
+                (host_id,),
+            )
+            async with db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)) as cur:
+                row = await cur.fetchone()
+            await db.commit()
+        assert row is not None
+        return Host.from_row(row)
 
     # ---- groups --------------------------------------------------------------
 
     async def list_groups(self) -> list[Group]:
-        # Auto-create rows for any group_name in hosts that doesn't have one yet
-        # (defensive — covers DBs that pre-date the groups table).
-        async with self._conn() as db:
-            await db.execute(
-                "INSERT OR IGNORE INTO groups (name, enabled, collapsed) "
-                "SELECT DISTINCT group_name, 1, 0 FROM hosts"
-            )
-            await db.commit()
-            async with db.execute(
-                "SELECT g.name, g.enabled, g.collapsed FROM groups g "
-                "ORDER BY g.name"
-            ) as cur:
-                rows = await cur.fetchall()
+        async with self._conn(read_only=True) as db, db.execute(
+            "SELECT name, enabled, collapsed FROM groups ORDER BY name"
+        ) as cur:
+            rows = await cur.fetchall()
         return [Group(name=r["name"], enabled=bool(r["enabled"]),
                       collapsed=bool(r["collapsed"])) for r in rows]
 
@@ -374,19 +488,14 @@ class Store:
             return await self.get_group(name)
         vals.append(name)
         async with self._conn() as db:
-            # upsert: if row missing, create it with the provided values.
-            await db.execute(
-                "INSERT OR IGNORE INTO groups (name, enabled, collapsed) "
-                "VALUES (?, 1, 0)", (name,),
-            )
+            await db.execute("BEGIN IMMEDIATE")
+            await _ensure_group(db, name)
             await db.execute(f"UPDATE groups SET {', '.join(sets)} WHERE name = ?", vals)
             await db.commit()
         return await self.get_group(name)
 
     async def rename_group(self, old_name: str, new_name: str) -> Group | None:
-        new_name = new_name.strip()
-        if not new_name:
-            raise ValueError("group name must not be empty")
+        new_name = validate_group_name(new_name).strip()
         if old_name == new_name:
             return await self.get_group(old_name)
         async with self._conn() as db:
@@ -425,6 +534,7 @@ class Store:
 
     async def delete_group(self, name: str) -> list[int] | None:
         async with self._conn() as db:
+            await db.execute("BEGIN IMMEDIATE")
             async with db.execute("SELECT 1 FROM groups WHERE name = ?", (name,)) as cur:
                 if await cur.fetchone() is None:
                     return None
@@ -449,10 +559,8 @@ class Store:
 
     async def add_group_cidr(self, group_name: str, cidr: str) -> None:
         async with self._conn() as db:
-            await db.execute(
-                "INSERT OR IGNORE INTO groups (name, enabled, collapsed) VALUES (?, 1, 0)",
-                (group_name,),
-            )
+            await db.execute("BEGIN IMMEDIATE")
+            await _ensure_group(db, group_name)
             await db.execute(
                 "INSERT OR IGNORE INTO group_cidrs (group_name, cidr) VALUES (?, ?)",
                 (group_name, cidr),
@@ -517,20 +625,29 @@ class Store:
 
     async def update_host(self, host_id: int, **fields: Any) -> Host | None:
         allowed = {"name", "address", "group_name", "interval_s", "enabled"}
-        sets = []
-        vals: list[Any] = []
-        for k, v in fields.items():
-            if k not in allowed:
-                continue
-            sets.append(f"{k} = ?")
-            vals.append(int(v) if k == "enabled" else v)
-        if not sets:
+        fields = {k: int(v) if k == "enabled" else v for k, v in fields.items() if k in allowed}
+        if not fields:
             return await self.get_host(host_id)
-        vals.append(host_id)
         async with self._conn() as db:
-            await db.execute(f"UPDATE hosts SET {', '.join(sets)} WHERE id = ?", vals)
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)) as cur:
+                previous = await cur.fetchone()
+            if previous is None:
+                return None
+            if "group_name" in fields:
+                await _ensure_group(db, fields["group_name"])
+            if fields.get("address", previous["address"]) != previous["address"]:
+                fields["target_version"] = previous["target_version"] + 1
+                await db.execute(
+                    "INSERT INTO host_targets (host_id, version, address, changed_at) VALUES (?, ?, ?, ?)",
+                    (host_id, fields["target_version"], fields["address"], utcnow_iso()),
+                )
+            assignments = ", ".join(f"{key} = ?" for key in fields)
+            await db.execute(f"UPDATE hosts SET {assignments} WHERE id = ?", (*fields.values(), host_id))
+            async with db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)) as cur:
+                row = await cur.fetchone()
             await db.commit()
-        return await self.get_host(host_id)
+        return Host.from_row(row) if row is not None else None
 
     async def delete_host(self, host_id: int) -> bool:
         async with self._conn() as db:
@@ -540,13 +657,30 @@ class Store:
 
     # ---- samples / events ----------------------------------------------------
 
+    async def targets(self, host_id: int) -> list[dict[str, Any]]:
+        async with self._conn() as db, db.execute(
+            "SELECT version, address, changed_at FROM host_targets WHERE host_id = ? ORDER BY version",
+            (host_id,),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    def _can_enqueue(self) -> bool:
+        if self._backlog() < self._max_buffer:
+            return True
+        self._dropped_rows += 1
+        if self._dropped_rows == 1:
+            logging.getLogger(__name__).error("store backlog limit reached; writer readiness degraded")
+        return False
+
     async def enqueue_sample(self, sample: Sample) -> None:
         async with self._buf_lock:
-            self._sample_buf.append(sample)
+            if self._can_enqueue():
+                self._sample_buf.append((time.monotonic(), sample))
 
     async def enqueue_event(self, event: Event) -> None:
         async with self._buf_lock:
-            self._event_buf.append(event)
+            if self._can_enqueue():
+                self._event_buf.append((time.monotonic(), event))
 
     async def history(
         self,
@@ -555,9 +689,12 @@ class Store:
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int = 10_000,
+        target_version: int | None = None,
     ) -> list[dict[str, Any]]:
-        params: list[Any] = [host_id]
-        sql = "SELECT ts, rtt_ms, success, error FROM samples WHERE host_id = ?"
+        params: list[Any] = [host_id, target_version, host_id]
+        sql = ("SELECT ts, rtt_ms, success, error, target_version FROM samples "
+               "WHERE host_id = ? AND target_version = "
+               "COALESCE(?, (SELECT target_version FROM hosts WHERE id = ?))")
         if since is not None:
             sql += " AND ts >= ?"
             params.append(_query_ts(since))
@@ -574,6 +711,7 @@ class Store:
                 "rtt_ms": r["rtt_ms"],
                 "success": bool(r["success"]),
                 "error": r["error"],
+                "target_version": r["target_version"],
             }
             for r in rows
         ]
@@ -583,16 +721,20 @@ class Store:
         host_id: int | None = None,
         *,
         limit: int = 200,
+        target_version: int | None = None,
     ) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT e.id, e.host_id, e.ts, e.type, e.message, e.target_version, t.address AS target_address "
+            "FROM events e JOIN hosts h ON h.id = e.host_id "
+            "LEFT JOIN host_targets t ON t.host_id = e.host_id AND t.version = e.target_version "
+            "WHERE e.target_version = COALESCE(?, h.target_version)"
+        )
+        params: list[Any] = [target_version]
         if host_id is not None:
-            sql = (
-                "SELECT id, host_id, ts, type, message FROM events "
-                "WHERE host_id = ? ORDER BY ts DESC LIMIT ?"
-            )
-            params: tuple[Any, ...] = (host_id, limit)
-        else:
-            sql = "SELECT id, host_id, ts, type, message FROM events ORDER BY ts DESC LIMIT ?"
-            params = (limit,)
+            sql += " AND e.host_id = ?"
+            params.append(host_id)
+        sql += " ORDER BY e.ts DESC LIMIT ?"
+        params.append(limit)
         async with self._conn() as db, db.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
@@ -601,16 +743,35 @@ class Store:
 
     async def _writer_loop(self) -> None:
         while not self._stop.is_set():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), timeout=self.flush_interval_s)
+            queued = len(self._sample_buf) + len(self._event_buf)
+            if self._write_failed or queued < self.flush_max_batch:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), timeout=self.flush_interval_s)
             await self._flush_now()
 
     async def _flush_now(self) -> None:
+        async with self._flush_lock:
+            await self._write_batch()
+
+    async def _write_batch(self) -> None:
         async with self._buf_lock:
-            samples, self._sample_buf = self._sample_buf, []
-            events, self._event_buf = self._event_buf, []
-        if not samples and not events:
+            sample_limit = self.flush_max_batch
+            if self._sample_buf and self._event_buf:
+                if sample_limit == 1:
+                    sample_limit = int(not self._prefer_events)
+                    self._prefer_events = not self._prefer_events
+                else:
+                    sample_limit -= min(len(self._event_buf), sample_limit // 2)
+            queued_samples = self._sample_buf[:sample_limit]
+            del self._sample_buf[:len(queued_samples)]
+            remaining = self.flush_max_batch - len(queued_samples)
+            queued_events = self._event_buf[:remaining]
+            del self._event_buf[:len(queued_events)]
+            self._inflight = (queued_samples, queued_events)
+        if not queued_samples and not queued_events:
             return
+        samples = [sample for _, sample in queued_samples]
+        events = [event for _, event in queued_events]
         try:
             async with self._conn() as db:
                 if samples:
@@ -628,38 +789,35 @@ class Store:
                 dropped = await self._insert_skipping_violations(samples, events)
             except Exception:
                 # The fallback itself failed transiently → normal retry path.
-                await self._on_flush_failure(samples, events)
+                await self._on_flush_failure()
                 return
             if dropped:
+                self._dropped_rows += dropped
                 logging.getLogger(__name__).warning(
                     "flush hit FK violations; dropped %d orphaned rows, kept %d",
                     dropped, len(samples) + len(events) - dropped,
                 )
         except Exception:
-            await self._on_flush_failure(samples, events)
+            await self._on_flush_failure()
             return
-        # success
+        self._inflight = ([], [])
+        self._last_flush = utcnow_iso()
         self._flush_failures = 0
+        self._write_failed = False
 
-    async def _on_flush_failure(self, samples: list[Sample], events: list[Event]) -> None:
-        # Transient errors (e.g. database locked) → re-queue once. Persistent
-        # errors → drop the bad batch with a loud log so the writer cannot be
-        # poisoned (Final audit GPT). Must be called from an except block.
+    async def _on_flush_failure(self) -> None:
+        samples, events = self._inflight
+        self._write_failed = True
         self._flush_failures += 1
-        log = logging.getLogger(__name__)
-        if self._flush_failures <= 2:
-            log.exception("flush failed (attempt %d); re-queueing buffer",
-                          self._flush_failures)
-            async with self._buf_lock:
-                self._sample_buf = samples + self._sample_buf
-                self._event_buf = events + self._event_buf
-        else:
-            log.exception(
-                "flush failed %dx in a row; DROPPING %d samples + %d events to "
-                "unblock the writer. Investigate immediately.",
-                self._flush_failures, len(samples), len(events),
+        if self._flush_failures in {1, 3}:
+            logging.getLogger(__name__).exception(
+                "flush failed (attempt %d); retaining %d rows", self._flush_failures,
+                len(samples) + len(events),
             )
-            self._flush_failures = 0
+        async with self._buf_lock:
+            self._sample_buf[:0] = samples
+            self._event_buf[:0] = events
+            self._inflight = ([], [])
 
     async def _insert_skipping_violations(
         self, samples: list[Sample], events: list[Event]

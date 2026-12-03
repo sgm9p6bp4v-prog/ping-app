@@ -22,7 +22,7 @@ $Wheelhouse = Join-Path $Root "wheelhouse"
 $InstallMarker = Join-Path $Venv ".pingme-requirements-installed"
 
 if ([string]::IsNullOrWhiteSpace($BindHost)) {
-    $BindHost = if ($env:PING_BIND_HOST) { $env:PING_BIND_HOST } else { "0.0.0.0" }
+    $BindHost = if ($env:PING_BIND_HOST) { $env:PING_BIND_HOST } else { "127.0.0.1" }
 }
 if ($Port -le 0) {
     $Port = if ($env:PING_PORT) { [int]$env:PING_PORT } else { 8000 }
@@ -90,4 +90,5 @@ Write-Host "Database: $DbPath"
 & $PyExe -m uvicorn netping.app:app `
     --app-dir (Join-Path $Root "src") `
     --host $BindHost `
-    --port $Port
+    --port $Port `
+    --no-proxy-headers

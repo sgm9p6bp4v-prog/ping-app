@@ -2,7 +2,8 @@
  * Client-side reactive store. Hosts + per-host rolling sample buffers.
  * Subscribers (dashboard, drill, kpi) re-render via `subscribe(fn)`.
  */
-const MAX_SAMPLES_PER_HOST = 120;
+// Inclusive endpoints of 60 seconds at the minimum interval of 0.2 seconds.
+const MAX_SAMPLES_PER_HOST = 301;
 const SLOW_THRESHOLD_MS = 100;
 const OFFLINE_FAIL_STREAK = 3;
 
@@ -15,8 +16,11 @@ export const Store = {
   listeners: new Set(),
 
   setHosts(list) {
-    this.hosts.clear();
-    for (const h of list) this.hosts.set(h.id, h);
+    const incoming = new Set(list.map(host => host.id));
+    for (const id of this.hosts.keys()) {
+      if (!incoming.has(id)) this.hosts.delete(id);
+    }
+    for (const host of list) this.saveHost(host);
     for (const id of this.samples.keys()) {
       if (!this.hosts.has(id)) this.samples.delete(id);
     }
@@ -57,8 +61,16 @@ export const Store = {
   },
 
   upsertHost(h) {
-    this.hosts.set(h.id, h);
-    this.notify("structure");
+    if (this.saveHost(h)) this.notify("structure");
+  },
+
+  saveHost(host) {
+    const previous = this.hosts.get(host.id);
+    const version = host.target_version ?? 1;
+    if (previous && (previous.target_version ?? 1) > version) return false;
+    if (previous && (previous.target_version ?? 1) !== version) this.samples.delete(host.id);
+    this.hosts.set(host.id, host);
+    return true;
   },
 
   deleteHost(id) {
@@ -68,6 +80,8 @@ export const Store = {
   },
 
   addSample(s) {
+    const host = this.hosts.get(s.host_id);
+    if (!host || (host.target_version ?? 1) !== (s.target_version ?? 1)) return;
     let entry = this.samples.get(s.host_id);
     if (!entry) {
       entry = { samples: [], stats: emptyStats(), status: "idle" };
@@ -75,9 +89,13 @@ export const Store = {
     }
     entry.samples.push(s);
     if (entry.samples.length > MAX_SAMPLES_PER_HOST) entry.samples.shift();
+    if (s.success && Number.isFinite(s.rtt_ms)
+        && (!entry.lastSuccess || Date.parse(s.ts) >= Date.parse(entry.lastSuccess.ts))) {
+      entry.lastSuccess = s;
+    }
     entry.stats = recomputeStats(entry.samples);
     entry.status = deriveStatus(entry.samples);
-    this.notify("sample");
+    this.notify("sample", s.host_id);
   },
 
   groupedHosts() {
@@ -116,8 +134,8 @@ export const Store = {
     return () => this.listeners.delete(fn);
   },
 
-  notify(reason = "change") {
-    for (const fn of this.listeners) fn(reason);
+  notify(reason = "change", hostId) {
+    for (const fn of this.listeners) fn(reason, hostId);
   },
 };
 

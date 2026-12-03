@@ -1,11 +1,11 @@
 import { api } from "./api.js";
 import { Store } from "./store.js";
+import { t } from "./i18n.js";
 
 const INTERVAL_KEY = "pingme.interval.v4";
 const PACKETS_KEY = "pingme.packets.v4";
 const PACKET_INFINITY = "∞";
 const PACKET_MAX = 1000;
-let applyingInterval = null;
 
 export function getPingDefaults() {
   return {
@@ -22,6 +22,8 @@ export function getPacketLimit() {
 export function initPingSettings() {
   const intervalInput = document.getElementById("hero-interval");
   const packetsInput = document.getElementById("hero-packets");
+  const applyButton = document.getElementById("hero-interval-apply");
+  const resultOutput = document.getElementById("hero-interval-result");
   if (!intervalInput || !packetsInput) return;
 
   // Restore persisted settings; fall back to the defaults only when the
@@ -30,8 +32,6 @@ export function initPingSettings() {
   const storedPackets = localStorage.getItem(PACKETS_KEY);
   intervalInput.value = storedInterval !== null ? clampNumber(storedInterval, 1, 0.2, 60) : 1;
   packetsInput.value = storedPackets !== null ? formatPacketLimit(storedPackets) : 10;
-  localStorage.setItem(INTERVAL_KEY, intervalInput.value);
-  localStorage.setItem(PACKETS_KEY, packetsInput.value);
   fitHeroInput(intervalInput);
   fitHeroInput(packetsInput);
 
@@ -39,7 +39,6 @@ export function initPingSettings() {
     localStorage.setItem(INTERVAL_KEY, intervalInput.value);
     fitHeroInput(intervalInput);
   });
-  intervalInput.addEventListener("change", () => applyIntervalToHosts(intervalInput));
   intervalInput.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
@@ -64,7 +63,6 @@ export function initPingSettings() {
     intervalInput.value = clampNumber(intervalInput.value, 1, 0.2, 60);
     localStorage.setItem(INTERVAL_KEY, intervalInput.value);
     fitHeroInput(intervalInput);
-    applyIntervalToHosts(intervalInput);
   });
   packetsInput.addEventListener("blur", () => {
     packetsInput.value = formatPacketLimit(packetsInput.value);
@@ -72,29 +70,37 @@ export function initPingSettings() {
     fitHeroInput(packetsInput);
   });
 
-  applyIntervalToHosts(intervalInput);
+  applyButton?.addEventListener("click", () => applyIntervalToHosts(intervalInput, applyButton, resultOutput));
 }
 
-async function applyIntervalToHosts(input) {
-  if (applyingInterval) {
-    try { await applyingInterval; } catch (_) {}
-  }
+async function applyIntervalToHosts(input, button, output) {
+  if (button.disabled) return;
   const interval = clampNumber(input.value, 1, 0.2, 60);
   input.value = interval;
   localStorage.setItem(INTERVAL_KEY, interval);
   fitHeroInput(input);
   const hosts = [...Store.hosts.values()].filter((host) => host.interval_s !== interval);
-  if (hosts.length === 0) return;
+  if (hosts.length === 0) {
+    output.textContent = t("ping.interval_unchanged");
+    return;
+  }
+  button.disabled = true;
   input.disabled = true;
-  applyingInterval = Promise.all(
-    hosts.map((host) => api.updateHost(host.id, { interval_s: interval }))
-  );
   try {
-    await applyingInterval;
-  } catch (e) {
-    console.warn("failed to apply ping interval", e);
+    const results = await Promise.allSettled(hosts.map(async host => {
+      const saved = await api.updateHost(host.id, {interval_s: interval});
+      if (Store.hosts.has(host.id)) Store.upsertHost(saved);
+    }));
+    const names = status => hosts.filter((_, index) => results[index].status === status)
+      .map(host => host.name).join(", ");
+    const saved = names("fulfilled");
+    const failed = names("rejected");
+    output.textContent = [
+      saved && t("ping.interval_saved").replace("{hosts}", saved),
+      failed && t("ping.interval_failed").replace("{hosts}", failed),
+    ].filter(Boolean).join(" · ");
   } finally {
-    applyingInterval = null;
+    button.disabled = false;
     input.disabled = false;
   }
 }

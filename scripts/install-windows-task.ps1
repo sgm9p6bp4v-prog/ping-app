@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = "ping.me",
-    [string]$BindHost = "0.0.0.0",
+    [string]$BindHost = "127.0.0.1",
     [int]$Port = 8000,
     [string]$DataDir = ""
 )

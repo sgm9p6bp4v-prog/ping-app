@@ -28,6 +28,10 @@ log = logging.getLogger(__name__)
 _UNSET = object()
 
 
+class NoMonitoringTargetsError(ValueError):
+    """The packet-limited run has no active hosts."""
+
+
 class MonitoringController:
     def __init__(
         self,
@@ -50,6 +54,7 @@ class MonitoringController:
         self._note_sample_tasks: set[asyncio.Task[None]] = set()
         self._limit_mode = "duration"
         self.scheduler.sample_observer = self.note_sample
+        self.scheduler.sample_allowed = self.can_sample
 
     # ---- public API ---------------------------------------------------------
 
@@ -60,7 +65,7 @@ class MonitoringController:
             "duration_s": self.duration_s,
             "limit_mode": self._limit_mode,
             "packet_limit": self._packet_limit,
-            "packet_counts": self._packet_counts,
+            "packet_counts": {hid: self._packet_counts[hid] for hid in self._packet_target_ids},
         }
 
     async def start(self, *, packet_limit: int | None | object = _UNSET) -> dict[str, Any]:
@@ -102,12 +107,18 @@ class MonitoringController:
             log.info("monitoring stopped")
             return self.status()
 
+    def can_sample(self, host_id: int) -> bool:
+        return self._packet_limit is None or (
+            host_id in self._packet_target_ids
+            and self._packet_counts.get(host_id, 0) < self._packet_limit
+        )
+
     def note_sample(self, host_id: int) -> None:
-        if not self._active or self._packet_limit is None:
+        if not self._active or self._packet_limit is None or not self.can_sample(host_id):
             return
-        run_id = self._run_id
+        self._packet_counts[host_id] = self._packet_counts.get(host_id, 0) + 1
         task = asyncio.create_task(
-            self._note_sample(host_id, run_id), name="monitoring-packet-count"
+            self._check_packet_limit(self._run_id), name="monitoring-packet-count"
         )
         self._note_sample_tasks.add(task)
         task.add_done_callback(self._note_sample_tasks.discard)
@@ -120,10 +131,8 @@ class MonitoringController:
                 return
             active_ids = self._active_host_ids(hosts, disabled_groups or set())
             self._packet_target_ids = active_ids
-            self._packet_counts = {
-                host_id: self._packet_counts.get(host_id, 0)
-                for host_id in self._packet_target_ids
-            }
+            for host_id in active_ids:
+                self._packet_counts.setdefault(host_id, 0)
             await self._stop_if_packet_limit_reached_locked()
 
     async def shutdown(self) -> None:
@@ -155,7 +164,10 @@ class MonitoringController:
             raise ValueError("packet_limit must be between 1 and 1000")
         disabled = await self.scheduler.store.disabled_group_names()
         hosts = await self.scheduler.store.list_hosts()
-        self._packet_target_ids = self._active_host_ids(hosts, disabled)
+        active_ids = self._active_host_ids(hosts, disabled)
+        if not active_ids:
+            raise NoMonitoringTargetsError("packet mode requires an enabled host")
+        self._packet_target_ids = active_ids
         self._packet_counts = {host_id: 0 for host_id in self._packet_target_ids}
         self._packet_limit = packet_limit
         self._limit_mode = "packets"
@@ -173,26 +185,13 @@ class MonitoringController:
             if host.enabled and host.group_name not in disabled_groups
         }
 
-    async def _note_sample(self, host_id: int, run_id: int) -> None:
+    async def _check_packet_limit(self, run_id: int) -> None:
         async with self._lock:
-            if (
-                run_id != self._run_id
-                or not self._active
-                or self._packet_limit is None
-                or host_id not in self._packet_target_ids
-            ):
-                return
-            current = self._packet_counts.get(host_id, 0)
-            if current < self._packet_limit:
-                self._packet_counts[host_id] = current + 1
-            await self._stop_if_packet_limit_reached_locked()
+            if run_id == self._run_id:
+                await self._stop_if_packet_limit_reached_locked()
 
     async def _stop_if_packet_limit_reached_locked(self) -> None:
-        if (
-            self._packet_limit is None
-            or not self._packet_target_ids
-            or not self._active
-        ):
+        if self._packet_limit is None or not self._active:
             return
         if not all(
             self._packet_counts.get(host_id, 0) >= self._packet_limit

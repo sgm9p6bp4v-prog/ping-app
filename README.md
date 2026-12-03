@@ -19,8 +19,8 @@ make run
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 
-The development server binds to `127.0.0.1`. For LAN access on a server, bind to
-`0.0.0.0` or use the systemd deployment described below.
+The dashboard listens on loopback by default. See [Access profiles](#access-profiles)
+for LAN access through an authenticated reverse proxy.
 
 For realistic macOS or Windows testing, use the native runbooks in
 [`README-native.md`](README-native.md). Native mode is preferred on those
@@ -53,16 +53,19 @@ configured timeout.
 
 The UI is a horizontal page sequence:
 
-- **Hero**: choose interval, packet count, and the server network interface used
-  for pinging. `START` begins the test and moves to the results page.
+- **Hero**: choose the default interval for new hosts, packet count, and the
+  server network interface. Use **Apply interval to existing hosts** to change
+  saved intervals and see which updates succeeded. If a selected adapter
+  disappears, the hero shows the automatic routing fallback until it returns.
+  `START` begins the test and moves to the results page.
 - **Results**: host groups are shown as animated bubbles. Hosts inside each
   bubble show their live state. Use `GROUPS / ALL` to switch between grouped and
   combined views.
 - **Dashboard**: a 2x2 summary with active-host percentage, average response
   time, and sent/returned/lost packet counts.
-- **Host detail**: click a host to open its latency history. The view shows the
-  last sixty seconds of latency as vertical bars; offline or zero-latency samples
-  have zero height.
+- **Host detail**: open a host to see its current result, measurement age, and
+  last successful response. The bars use measurement timestamps within the
+  last sixty seconds.
 
 Common actions:
 
@@ -71,7 +74,7 @@ Common actions:
 | Start or stop monitoring | `START` / `STOP` on the hero |
 | Add a host | `+` floating button |
 | Open host details | Click a host |
-| Edit a host | Shift-click a host |
+| Edit a host | Open a host and choose **Edit host** or use Shift-click |
 | Pause or resume a group | Right-click the group bubble |
 | Delete a group | Use the `x` control inside the group bubble and confirm |
 | Switch grouped/all-host view | `GROUPS / ALL` toggle |
@@ -114,6 +117,15 @@ Systemd deployment default:
 Restarting the web server does not delete hosts, groups, settings, or history.
 Back up the SQLite database if the host list and monitoring history matter.
 
+An address change starts a new target version. List versions with
+`GET /api/hosts/{id}/targets` and add `?target_version={version}` to
+`GET /api/hosts/{id}/history` for earlier samples. For earlier outage events,
+use `GET /api/events?host_id={id}&target_version={version}`. At upgrade, existing
+history starts at version 1 with the address saved at that time.
+
+Use the `name` query parameter on `/api/groups` for updates and deletes and on
+`/api/group-cidrs` for CIDR management. This also addresses names with slashes.
+
 ## Development
 
 ```bash
@@ -130,22 +142,40 @@ make lock          # recompile requirements*.txt with pip-tools
 
 The current test suite contains 70+ tests.
 
+## Access profiles
+
+Local use needs no account. The application admits loopback peers only and
+requires a loopback Host header. Keep the upstream listener on loopback where
+possible.
+
+For LAN use, configure an existing TLS reverse proxy to authenticate every
+dashboard, API and WebSocket request. Set `PING_PROXY_TOKEN` to a random
+URL-safe token of at least 32 characters in the protected service environment.
+Set `PING_CORS_ORIGINS` to a JSON list of the exact approved origins, such as
+`["https://ping.example.test"]`. The proxy must strip any client-supplied
+`X-Ping-Proxy-Token` and inject its own copy after authentication, including
+on upgrades. Restrict upstream reachability to the proxy. The health endpoint
+is available to loopback peers. A wide bind without proxy settings fails
+closed on startup. Direct access to the upstream then requires the token
+regardless of the source IP. The proxy token is for the backend hop.
+
+A legacy service environment with `PING_BIND_HOST=0.0.0.0` needs either the
+loopback setting or the approved proxy settings before upgrading.
+
 ## Docker Compose (Linux LAN)
 
 For a local Linux server, run the app with Docker Compose:
 
 ```bash
 docker compose up --build
-# open http://<server-ip>:8000/ from any host in the LAN
-# or http://127.0.0.1:8000/ on the server itself
+# open http://127.0.0.1:8000/ on the server itself
 ```
 
 The Compose setup uses `network_mode: host` on purpose. The dashboard discovers
 network interfaces and runs ICMP pings from the server's network namespace; a
 normal Docker bridge network would show container interfaces instead of the host
 LAN. Because host networking is used, Compose does not publish `ports:`. The app
-binds to `0.0.0.0:8000`, so it is reachable from the server and from other LAN
-clients if the Linux firewall allows inbound TCP/8000.
+binds to `127.0.0.1:8000`. Use the authenticated proxy profile for LAN clients.
 
 SQLite state is stored in the named Docker volume `ping_app_data`, mounted at
 `/var/lib/ping-app`. The default database path is
@@ -181,7 +211,7 @@ scripts/run-macos.sh
 
 The native scripts create a local virtual environment, install runtime
 dependencies, keep the SQLite database in the OS user data area, and bind the
-server to `0.0.0.0:8000` by default for LAN access. See
+server to `127.0.0.1:8000` by default for local access. See
 [`README-native.md`](README-native.md) for launchd, Windows Scheduled Task,
 firewall, persistence, and interface-selection details.
 
@@ -243,7 +273,7 @@ Useful values:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PING_BIND_HOST` | `0.0.0.0` | Host/interface for the HTTP server |
+| `PING_BIND_HOST` | `127.0.0.1` | Host/interface for the upstream listener |
 | `PING_PORT` | `8000` | HTTP port |
 | `PING_DB_PATH` | `data/ping.db` | SQLite database path |
 | `PING_MAX_CONCURRENT_PINGS` | `64` | Max simultaneous ping subprocesses |
@@ -275,16 +305,27 @@ Build an offline bundle on a machine with internet access:
 
 ```bash
 make install-dev
-tools/build_bundle.sh
-tools/verify_bundle_offline.sh dist/ping-app-*.tar.gz
+tools/build_bundle.sh --commit "${APPROVED_COMMIT:?Set the approved full commit}"
 ```
 
-Transfer the bundle to the server and install:
+Record the full source commit and SHA-256 printed by the builder in the trusted
+release approval. Transfer the archive separately. On the target, set
+`APPROVED_SHA256` and `APPROVED_COMMIT` from that approval and run the already
+trusted verifier. A missing or mismatched SHA-256 stops the command before
+extraction. The verifier runs the installer from the same private snapshot
+whose hash and source commit it checked.
 
 ```bash
-sudo tar -xzf ping-app-<version>.tar.gz -C /tmp/
-sudo /tmp/ping-app-<version>/install.sh
+sudo ./tools/verify_bundle_offline.sh /private/staging/ping-app.tar.gz \
+  "${APPROVED_SHA256:?Set the approved SHA-256}" \
+  "${APPROVED_COMMIT:?Set the approved full commit}" --install
 ```
+
+The listener uses loopback by default. For LAN access, bind to a wildcard
+(`0.0.0.0` or `::`) only with the authenticated proxy and its explicit origins
+configured. A dedicated non-loopback address is unsupported. The installer
+checks the configured bind before switching the unit or release, and the
+service checks readiness over loopback on the selected release.
 
 Defaults:
 
@@ -304,10 +345,10 @@ journalctl -u ping-app -f
 systemctl restart ping-app
 ```
 
-Open the app from another LAN browser:
+Open the app from the server:
 
 ```text
-http://<server-ip>:8000/
+http://127.0.0.1:8000/
 ```
 
 ## Backup And Restore
@@ -326,16 +367,32 @@ sudo sqlite3 /var/lib/ping-app/ping.db ".backup '/srv/backup/ping-$(date +%F).db
 sudo cp /etc/ping-app/env /srv/backup/env-$(date +%F)
 ```
 
-Restore:
+Restore only from a standalone SQLite backup made with `.backup`, in a
+restricted maintenance window. Keep archives and the rollback directory
+accessible only to the operator. Save the current environment separately
+with mode 0600. The database restore leaves it in place.
 
-```bash
-sudo systemctl stop ping-app
-sudo install -o ping-app -g ping-app -m 0640 backup.db /var/lib/ping-app/ping.db
-sudo install -o root -g ping-app -m 0640 env /etc/ping-app/env
-sudo systemctl start ping-app
-```
+1. Run `python3 tools/restore_db.py verify BACKUP.db` before the window.
+2. Stop `ping-app` with systemd and verify it is inactive. For Compose, stop
+   the service in the applicable Compose file and verify that no container
+   is using the backing database directory. Locate that directory from the
+   actual bind mount or volume before proceeding. Use the same database file
+   and stopped-service checks for both Compose variants.
+3. Run `python3 tools/restore_db.py activate BACKUP.db ACTIVE.db ROLLBACK_DIR --service-stopped`.
+   Choose a new rollback directory beside the active DB. The tool preserves
+   the displaced DB and any WAL/SHM there before switching. If any step
+   fails after that point, keep the service stopped and restore the saved set.
+4. Start the bound service and check its loopback readiness plus an expected
+   application record. On failure stop it again, restore the original files
+   with `python3 tools/restore_db.py rollback ACTIVE.db ROLLBACK_DIR --service-stopped`,
+   start the old state and repeat both checks. Keep the rollback files until
+   the replacement has been accepted.
 
-`install.sh` is idempotent and does not wipe `/var/lib/ping-app`.
+`install.sh` stages immutable code and its own virtual environment, then
+switches `/opt/ping-app/current`. The unit checks readiness and the release ID
+before systemd reports a successful start. Activation failure restores the
+previous link and unit and restarts the previous service if it was running.
+Application data stays in its own directory across upgrades.
 
 ## License
 

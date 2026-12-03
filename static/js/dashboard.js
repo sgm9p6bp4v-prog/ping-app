@@ -534,7 +534,7 @@ function openHostCard(card, ev) {
   } else if (onHostClickHandler) {
     onHostClickHandler(id);
   } else {
-    openDrill(id);
+    openDrill(id, {trigger: card});
   }
 }
 

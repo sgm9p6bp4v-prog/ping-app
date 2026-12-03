@@ -36,7 +36,7 @@ test:
 
 run:
 	PYTHONPATH=src PING_BIND_HOST=127.0.0.1 PING_PORT=8000 \
-	  $(BIN)/uvicorn netping.app:app --reload --app-dir src --host 127.0.0.1 --port 8000
+	  $(BIN)/uvicorn netping.app:app --reload --app-dir src --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 lint:
 	$(BIN)/ruff check .

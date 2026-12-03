@@ -9,11 +9,13 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "${PING_MACOS_HTTP_PORT:-8000}:8000"
+      - "127.0.0.1:${PING_MACOS_HTTP_PORT:-8000}:8000"
     cap_add:
       - NET_RAW
     environment:
       PING_BIND_HOST: "0.0.0.0"
+      PING_CORS_ORIGINS: "${PING_CORS_ORIGINS:?Set the authenticated proxy origin}"
+      PING_PROXY_TOKEN: "${PING_PROXY_TOKEN:?Set the authenticated proxy token}"
       PING_PORT: "8000"
       PING_DB_PATH: "/var/lib/ping-app/ping.db"
       PING_SAMPLE_RETENTION_DAYS: "7"
@@ -31,7 +33,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "python -c \"import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/info' % os.getenv('PING_PORT', '8000'), timeout=2).read()\"",
+          "python -c \"import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.getenv('PING_PORT', '8000'), timeout=2).read()\"",
         ]
       interval: 30s
       timeout: 5s

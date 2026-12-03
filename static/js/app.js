@@ -23,7 +23,7 @@ import { refresh as refreshSuggestions } from "./suggestions.js";
 import { initMotion, enhanceMotion } from "./motion.js";
 import { initPingSettings } from "./ping-settings.js";
 import { initDesignExamples } from "./design-examples.js";
-import { initNetworkInterface } from "./network-interface.js";
+import { initNetworkInterface, onNetworkSnapshot, refreshNetworkInterface } from "./network-interface.js";
 
 // ---- theme ------------------------------------------------------------------
 
@@ -124,6 +124,9 @@ function onWsMessage(msg) {
     case "monitoring_state":
       monitoring.onWsState(msg);
       break;
+    case "network_interface":
+      onNetworkSnapshot(msg.snapshot);
+      break;
     default:
       console.warn("ws: unknown message type", msg.type, msg);
   }
@@ -147,6 +150,7 @@ function onWsState(state) {
     loadGroups();
     refreshSuggestions();
     monitoring.resync();
+    refreshNetworkInterface();
   }
 }
 

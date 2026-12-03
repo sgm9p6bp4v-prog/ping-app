@@ -6,7 +6,7 @@ VENV="${PING_VENV_PATH:-$ROOT/.venv}"
 PYTHON="${PING_PYTHON:-python3}"
 DATA_DIR="${PING_DATA_DIR:-$HOME/Library/Application Support/ping.me}"
 DB_PATH="${PING_DB_PATH:-$DATA_DIR/ping.db}"
-BIND_HOST="${PING_BIND_HOST:-0.0.0.0}"
+BIND_HOST="${PING_BIND_HOST:-127.0.0.1}"
 PORT="${PING_PORT:-8000}"
 REQ="$ROOT/requirements.txt"
 MARKER="$VENV/.pingme-requirements-installed"
@@ -34,4 +34,5 @@ echo "Database: $PING_DB_PATH"
 exec "$VENV/bin/python" -m uvicorn netping.app:app \
   --app-dir "$ROOT/src" \
   --host "$BIND_HOST" \
-  --port "$PORT"
+  --port "$PORT" \
+  --no-proxy-headers

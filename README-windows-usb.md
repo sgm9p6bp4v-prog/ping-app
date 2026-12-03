@@ -60,19 +60,9 @@ Stop the app with `Ctrl+C` in PowerShell.
 
 ## LAN Access
 
-The script binds to `0.0.0.0:8000` by default, so other clients on the same LAN
-can open:
-
-```text
-http://<windows-pc-ip>:8000/
-```
-
-If Windows Firewall blocks the page from other devices, open PowerShell as
-Administrator and run:
-
-```powershell
-New-NetFirewallRule -DisplayName "ping.me HTTP 8000" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8000
-```
+The script binds to `127.0.0.1:8000`. For LAN clients, configure an
+[authenticated reverse proxy](README.md#access-profiles). Keep the upstream
+listener inside the proxy boundary.
 
 ## Start Automatically At Login
 

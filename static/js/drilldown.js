@@ -1,110 +1,140 @@
 /**
- * Full-screen drill-down view for one host.
+ * Full-screen drill-down for the current target of one host.
  */
 import { Store } from "./store.js";
 import { t } from "./i18n.js";
-import { escapeHtml, escapeAttr } from "./util.js";
+import { openEdit } from "./editor.js";
+import { escapeAttr } from "./util.js";
 
-let panel = null;
-let currentHostId = null;
-let unsubscribe = null;
+const WINDOW_MS = 60_000;
+let panel, closeButton, editButton, title, age, latest, lastSuccess, bars;
+let currentHostId, opener, previousOverflow, unsubscribe, timer;
 
-export function open(hostId) {
-  const id = Number(hostId);
-  if (!Number.isFinite(id)) return;
-  const host = findHost(id);
+export function open(hostId, {trigger = document.activeElement} = {}) {
+  const host = Store.hosts.get(Number(hostId));
   if (!host) return;
-  if (unsubscribe) {
-    unsubscribe();
-    unsubscribe = null;
+  if (!panel) buildPanel();
+  if (!panel.open) {
+    opener = trigger;
+    previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    panel.showModal();
+    closeButton.focus();
+    unsubscribe = Store.subscribe((reason, sampleHostId) => {
+      if (reason !== "sample" || sampleHostId === currentHostId) refresh();
+    });
+    timer = setInterval(refresh, 1000);
   }
   currentHostId = host.id;
-  if (!panel) panel = buildPanel();
-  panel.style.display = "grid";
-  fill(host);
-  unsubscribe = Store.subscribe(() => {
-    if (currentHostId !== host.id) return;
-    // Host disappeared mid-drill → close the panel instead of leaving a stale title.
-    if (!findHost(currentHostId)) {
-      close();
-      return;
-    }
-    refreshChart();
-  });
-  document.body.style.overflow = "hidden";
+  refresh();
 }
 
 export function close() {
-  if (panel) panel.style.display = "none";
-  currentHostId = null;
-  if (unsubscribe) { unsubscribe(); unsubscribe = null; }
-  document.body.style.overflow = "";
+  if (!panel?.open) return;
+  panel.close();
+  unsubscribe();
+  clearInterval(timer);
+  document.body.style.overflow = previousOverflow;
   if (/^#host-\d+$/.test(window.location.hash)) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }
+  const fallback = document.querySelector('[data-host-id="' + currentHostId + '"]');
+  const returnTo = opener?.isConnected && opener !== document.body ? opener : fallback;
+  returnTo?.focus();
+  currentHostId = null;
+  opener = null;
 }
 
 function buildPanel() {
-  const el = document.createElement("section");
-  el.className = "drill";
-  el.innerHTML = `
-    <button class="drill__back" id="drill-close" aria-label="${escapeAttr(t("drill.close"))}">←</button>
-    <div class="drill__chrome drill__chrome--top-left">
-      <span>Pitch Deck</span>
-      <span>Momentum</span>
-    </div>
-    <div class="drill__chrome drill__chrome--top-right">
-      <span>Problem</span>
-      <span>Solution</span>
-      <span>Team</span>
-      <span>Raise</span>
-      <span>Contact</span>
-    </div>
-    <div class="drill__chrome drill__chrome--bottom-left">
-      <span>Data Flow</span>
-    </div>
-    <div class="drill__chrome drill__chrome--bottom-right">
-      <span>2026</span>
-    </div>
+  panel = document.createElement("dialog");
+  panel.className = "drill";
+  panel.setAttribute("aria-labelledby", "drill-title");
+  panel.innerHTML = `
+    <button type="button" class="drill__back" id="drill-close">←</button>
+    <button type="button" class="drill__edit" id="drill-edit" data-i18n="drill.edit"></button>
     <div class="drill__copy">
-      <h1 class="drill__title" id="drill-title">—</h1>
-      <p>${escapeHtml(t("drill.chart_title"))}</p>
+      <h1 class="drill__title" id="drill-title"></h1>
+      <p data-i18n="drill.chart_title"></p>
     </div>
     <div class="drill__metric">
-      <strong id="drill-last">—</strong>
-      <span>Ping latency</span>
+      <span data-i18n="drill.current"></span>
+      <strong id="drill-last"></strong>
+      <span id="drill-age"></span>
+      <span id="drill-last-success"></span>
     </div>
-    <div class="drill__bars" id="drill-bars" aria-label="Sixty seconds of latency"></div>
+    <div class="drill__bars" id="drill-bars" role="img"></div>
   `;
-  document.body.appendChild(el);
-  el.querySelector("#drill-close").addEventListener("click", close);
-  document.addEventListener("keydown", (ev) => {
-    if (panel?.style.display === "grid" && ev.key === "Escape") close();
+  document.body.appendChild(panel);
+  closeButton = panel.querySelector("#drill-close");
+  editButton = panel.querySelector("#drill-edit");
+  title = panel.querySelector("#drill-title");
+  age = panel.querySelector("#drill-age");
+  latest = panel.querySelector("#drill-last");
+  lastSuccess = panel.querySelector("#drill-last-success");
+  bars = panel.querySelector("#drill-bars");
+  closeButton.addEventListener("click", close);
+  editButton.addEventListener("click", () => {
+    const hostId = currentHostId;
+    close();
+    openEdit(hostId);
   });
-  return el;
+  panel.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    if (event.shiftKey && document.activeElement === closeButton) {
+      event.preventDefault();
+      editButton.focus();
+    } else if (!event.shiftKey && document.activeElement === editButton) {
+      event.preventDefault();
+      closeButton.focus();
+    }
+  });
 }
 
-function fill(host) {
-  panel.querySelector("#drill-title").textContent = host.name;
-  refreshChart();
-}
-
-function refreshChart() {
-  const entry = Store.samples.get(Number(currentHostId));
-  const samples = (entry?.samples ?? []).slice(-60);
-  const values = samples.map((s) => (s.success && s.rtt_ms != null ? s.rtt_ms : null));
-  const max = Math.max(1, ...values.filter((v) => v != null && v > 0));
-  const last = [...values].reverse().find((v) => v != null && v > 0);
-  const bars = panel.querySelector("#drill-bars");
-  const lastEl = panel.querySelector("#drill-last");
-  lastEl.textContent = last == null ? "—" : `${last.toFixed(1)} ms`;
-  bars.innerHTML = values.map((value) => {
-    const height = value == null || value <= 0 ? 0 : Math.max(2, Math.round((value / max) * 100));
-    const label = value == null ? "timeout" : `${value.toFixed(1)} ms`;
-    return `<span class="drill__bar" style="--bar-height:${height}%" title="${escapeAttr(label)}"></span>`;
+function refresh() {
+  const host = Store.hosts.get(currentHostId);
+  if (!host) {
+    close();
+    return;
+  }
+  title.textContent = host.name;
+  closeButton.setAttribute("aria-label", t("drill.close"));
+  for (const element of panel.querySelectorAll("[data-i18n]")) {
+    element.textContent = t(element.dataset.i18n);
+  }
+  const now = Date.now();
+  const cutoff = now - WINDOW_MS;
+  const entry = Store.samples.get(currentHostId);
+  const measured = (entry?.samples ?? [])
+    .map(sample => ({sample, time: Date.parse(sample.ts)}))
+    .filter(({time}) => time <= now)
+    .sort((a, b) => a.time - b.time);
+  const current = measured.at(-1);
+  const windowSamples = measured.filter(({time}) => time >= cutoff);
+  latest.textContent = current?.time >= cutoff ? resultLabel(current.sample) : t("drill.no_sample");
+  age.textContent = current ? t("drill.age").replace("{seconds}", Math.floor((now - current.time) / 1000)) : "";
+  lastSuccess.textContent = entry?.lastSuccess
+    ? t("drill.last_success").replace("{rtt}", resultLabel(entry.lastSuccess))
+    : "";
+  bars.setAttribute("aria-label", t("drill.chart_title"));
+  const max = Math.max(1, ...windowSamples.map(({sample}) => isSuccess(sample) ? sample.rtt_ms : 0));
+  bars.innerHTML = windowSamples.map(({sample, time}) => {
+    const x = (time - cutoff) / WINDOW_MS * 100;
+    const ok = isSuccess(sample);
+    const height = ok ? Math.max(2, sample.rtt_ms / max * 100) : 2;
+    const className = ok ? "drill__bar" : "drill__bar drill__bar--timeout";
+    return '<span class="' + className + '" style="--bar-x:' + x + '%;--bar-height:'
+      + height + '%" title="' + escapeAttr(resultLabel(sample)) + '"></span>';
   }).join("");
 }
 
-function findHost(hostId) {
-  return Store.hosts.get(Number(hostId));
+function isSuccess(sample) {
+  return sample.success && Number.isFinite(sample.rtt_ms);
+}
+
+function resultLabel(sample) {
+  return isSuccess(sample) ? sample.rtt_ms.toFixed(1) + " ms" : t("drill.timeout");
 }

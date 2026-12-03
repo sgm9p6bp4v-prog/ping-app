@@ -6,16 +6,19 @@
 
 1. Quellcommit, Python-Zielversion und Lockfiles festhalten.
 2. `make test` und `make lint` in der vorhandenen Dev-Umgebung ausführen.
-3. Bundle nur mit freigegebenem Download-/Netzzugriff über
-   `tools/build_bundle.sh` erzeugen.
-4. `tools/verify_bundle_offline.sh <bundle.tar.gz>` ausführen und Prüfsumme
-   getrennt vom Bundle übermitteln.
+3. Bundle mit freigegebenem Download-/Netzzugriff über
+   `tools/build_bundle.sh --commit <approved-full-commit>` erzeugen.
+4. Vollständigen Quellcommit und Archiv-SHA-256 über den Freigabeweg binden und
+   getrennt vom Bundle übermitteln. Die Struktur mit dem vertrauten
+   `tools/verify_bundle_offline.sh <bundle.tar.gz> <approved-sha256> <approved-full-commit>` prüfen.
 5. HOLD-VM bleibt offen, bis eine echte Installation mit deaktiviertem Netzwerk in
    einer unterstützten Linux-VM belegt ist.
 
 ## Installation und Prüfung
 
-Auf dem kundenseitigen Ziel wird das entpackte `install.sh` als root ausgeführt.
+Auf dem Ziel führt der bereits vertraute Verifier den Installer aus seinem
+privaten, geprüften Archivsnapshot aus. Dazu denselben Aufruf mit `--install`
+als root verwenden.
 Vorbedingungen: unterstütztes Python 3.11+, `venv`/`ensurepip`, passendes Wheel-
 Bundle und dokumentierte Zielpfade. Danach:
 
@@ -37,6 +40,6 @@ und Bundle dürfen App-Code aktualisieren, aber den Datenpfad nicht löschen.
 
 Vorheriges verifiziertes Bundle und Datenbank-Backup aufbewahren. Bei einem Fehler
 Service stoppen, vorherigen App-Stand wiederherstellen, nur bei Schema-/Datenbedarf
-das passende DB-Backup zurückspielen und danach `systemctl status`, `/api/info`
+das passende DB-Backup nach dem Abschnitt „Backup And Restore“ im README zurückspielen und danach `systemctl status`, `/api/info`
 sowie einen kurzen Monitoring-Lauf erneut prüfen. Ergebnis und Bundle-Prüfsumme
 dokumentieren.

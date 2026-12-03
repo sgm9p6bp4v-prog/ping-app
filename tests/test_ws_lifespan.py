@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -25,10 +26,12 @@ from netping.app import create_app
 from netping.config import reset_settings
 from netping.ws import WebSocketHub
 
+LocalClient = partial(TestClient, base_url="http://127.0.0.1", client=("127.0.0.1", 1234))
+
 CSRF = {"X-Requested-With": "fetch"}
 # Browsers always send Origin on WS upgrades; send a same-origin value so the
 # tests model a real browser on the dashboard page.
-WS_HEADERS = {"origin": "http://testserver"}
+WS_HEADERS = {"origin": "http://127.0.0.1"}
 
 
 @pytest.fixture
@@ -51,8 +54,8 @@ def real_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAP
 
 
 def test_ws_connect_sends_empty_snapshot(real_app: FastAPI) -> None:
-    with TestClient(real_app) as client, client.websocket_connect(
-        "/ws", headers=WS_HEADERS
+    with LocalClient(real_app) as client, client.websocket_connect(
+        "ws://127.0.0.1/ws", headers=WS_HEADERS
     ) as ws:
         msg = ws.receive_json()
         assert msg["type"] == "snapshot"
@@ -60,14 +63,14 @@ def test_ws_connect_sends_empty_snapshot(real_app: FastAPI) -> None:
 
 
 def test_ws_snapshot_contains_existing_hosts(real_app: FastAPI) -> None:
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         r = client.post(
             "/api/hosts",
             json={"name": "gw", "address": "192.0.2.1", "group_name": "lan"},
             headers=CSRF,
         )
         assert r.status_code == 201
-        with client.websocket_connect("/ws", headers=WS_HEADERS) as ws:
+        with client.websocket_connect("ws://127.0.0.1/ws", headers=WS_HEADERS) as ws:
             msg = ws.receive_json()
             assert msg["type"] == "snapshot"
             addresses = [h["address"] for h in msg["hosts"]]
@@ -75,8 +78,8 @@ def test_ws_snapshot_contains_existing_hosts(real_app: FastAPI) -> None:
 
 
 def test_ws_receives_host_created_broadcast(real_app: FastAPI) -> None:
-    with TestClient(real_app) as client, client.websocket_connect(
-        "/ws", headers=WS_HEADERS
+    with LocalClient(real_app) as client, client.websocket_connect(
+        "ws://127.0.0.1/ws", headers=WS_HEADERS
     ) as ws:
         assert ws.receive_json()["type"] == "snapshot"
         r = client.post(
@@ -92,11 +95,11 @@ def test_ws_receives_host_created_broadcast(real_app: FastAPI) -> None:
 
 
 def test_ws_receives_host_deleted_broadcast(real_app: FastAPI) -> None:
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         created = client.post(
             "/api/hosts", json={"name": "x", "address": "192.0.2.9"}, headers=CSRF
         ).json()
-        with client.websocket_connect("/ws", headers=WS_HEADERS) as ws:
+        with client.websocket_connect("ws://127.0.0.1/ws", headers=WS_HEADERS) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             assert client.delete(f"/api/hosts/{created['id']}", headers=CSRF).status_code == 204
             msg = ws.receive_json()
@@ -104,9 +107,9 @@ def test_ws_receives_host_deleted_broadcast(real_app: FastAPI) -> None:
 
 
 def test_ws_client_count_reflected_in_info(real_app: FastAPI) -> None:
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         assert client.get("/api/info").json()["ws_clients"] == 0
-        with client.websocket_connect("/ws", headers=WS_HEADERS) as ws:
+        with client.websocket_connect("ws://127.0.0.1/ws", headers=WS_HEADERS) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             assert client.get("/api/info").json()["ws_clients"] == 1
 
@@ -201,7 +204,7 @@ async def test_hub_snapshot_to_sends_each_message() -> None:
 
 
 def test_lifespan_boots_and_serves_api(real_app: FastAPI, tmp_path: Path) -> None:
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         info = client.get("/api/info")
         assert info.status_code == 200
         body = info.json()
@@ -221,7 +224,7 @@ def test_lifespan_boots_and_serves_api(real_app: FastAPI, tmp_path: Path) -> Non
 
 def test_lifespan_host_crud_roundtrip_against_real_wiring(real_app: FastAPI) -> None:
     """CRUD via the real app exercises store + reconcile_lock + hub wiring."""
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         r = client.post(
             "/api/hosts",
             json={"name": "gw", "address": "192.0.2.1", "group_name": "lan"},
@@ -239,7 +242,7 @@ def test_static_js_module_served_with_no_cache(real_app: FastAPI) -> None:
     point) — every static file must carry ``Cache-Control: no-cache`` so
     browsers revalidate (ETag/304) instead of heuristically caching stale
     submodules across upgrades."""
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         r = client.get("/js/api.js")
         assert r.status_code == 200
         assert r.headers["cache-control"] == "no-cache"
@@ -248,10 +251,10 @@ def test_static_js_module_served_with_no_cache(real_app: FastAPI) -> None:
 def test_lifespan_shutdown_is_clean_and_app_restartable(real_app: FastAPI) -> None:
     """Open/close the lifespan twice on the same app — shutdown must release
     everything so a restart against the same DB works."""
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         client.post(
             "/api/hosts", json={"name": "a", "address": "192.0.2.2"}, headers=CSRF
         )
-    with TestClient(real_app) as client:
+    with LocalClient(real_app) as client:
         hosts = client.get("/api/hosts").json()
         assert [h["address"] for h in hosts] == ["192.0.2.2"]

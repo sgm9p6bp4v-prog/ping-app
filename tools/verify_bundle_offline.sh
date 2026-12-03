@@ -3,7 +3,7 @@
 #
 # Recommended use: run inside a minimal Linux VM with the network interface DOWN.
 #   sudo ip link set eth0 down
-#   sudo ./verify_bundle_offline.sh dist/ping-app-X.Y.Z.tar.gz
+#   ./verify_bundle_offline.sh dist/ping-app-X.Y.Z.tar.gz <approved-sha256> <approved-commit>
 #
 # Without a VM (running on the dev host with network enabled), this script can
 # still catch most packaging mistakes (missing files, wheel-platform mismatch,
@@ -13,26 +13,43 @@
 set -euo pipefail
 
 BUNDLE="${1:-}"
-if [[ -z "$BUNDLE" ]]; then
-  echo "usage: $0 <ping-app-X.Y.Z.tar.gz>" >&2
+EXPECTED_SHA="${2:-}"
+EXPECTED_COMMIT="${3:-}"
+ACTION="${4:-}"
+if [[ -z "$BUNDLE" || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ || ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ || ( -n "$ACTION" && "$ACTION" != --install ) || $# -gt 4 ]]; then
+  echo "usage: $0 <ping-app-X.Y.Z.tar.gz> <approved-sha256> <approved-commit> [--install]" >&2
   exit 1
 fi
-[[ -f "$BUNDLE" ]] || { echo "$BUNDLE not found"; exit 1; }
-
+[[ -f "$BUNDLE" ]] || { echo "$BUNDLE not found" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+SNAPSHOT="$TMP/approved.tar.gz"
+cp -- "$BUNDLE" "$SNAPSHOT"
+ACTUAL_SHA=$(sha256sum < "$SNAPSHOT" | cut -d' ' -f1)
+if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+  echo "FAIL: archive SHA-256 differs from release approval" >&2
+  exit 1
+fi
+echo "[verify] approved SHA-256 matched"
 
-echo "[verify] extracting $BUNDLE -> $TMP"
-tar -xzf "$BUNDLE" -C "$TMP"
+mkdir "$TMP/contents"
+echo "[verify] extracting verified snapshot"
+tar -xzf "$SNAPSHOT" -C "$TMP/contents"
 
-DIR=$(ls "$TMP" | head -1)
-DIR="$TMP/$DIR"
+shopt -s nullglob dotglob
+entries=("$TMP/contents"/*)
+[[ ${#entries[@]} == 1 && -d "${entries[0]}" && ! -L "${entries[0]}" ]]
+DIR="${entries[0]}"
+[[ -f "$DIR/source-commit" && "$(cat "$DIR/source-commit")" == "$EXPECTED_COMMIT" ]] || {
+  echo "FAIL: source commit differs from release approval" >&2
+  exit 1
+}
 echo "[verify] dir: $DIR"
 
 # 1. required files exist
 for f in install.sh requirements.txt LICENSE README.md README-docker.md \
          deploy/ping-app.service deploy/env.example \
-         src/netping/app.py static/index.html; do
+         src/netping/app.py src/netping/check_ready.py static/index.html; do
   [[ -f "$DIR/$f" ]] || { echo "MISSING: $f"; exit 1; }
 done
 echo "[verify] required files present"
@@ -130,3 +147,7 @@ echo "[verify] no CDN references in static/"
 
 echo
 echo "[verify] bundle structurally sound. NEXT: prove offline install in an isolated Linux VM."
+
+if [[ "$ACTION" == --install ]]; then
+  /bin/bash "$DIR/install.sh"
+fi

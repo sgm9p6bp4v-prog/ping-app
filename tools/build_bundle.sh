@@ -11,7 +11,7 @@
 #   LICENSE, README.md + README-*.md
 #
 # Usage:
-#   tools/build_bundle.sh
+#   tools/build_bundle.sh --commit <full-approved-sha>
 #   tools/build_bundle.sh --platform manylinux2014_aarch64    # ARM64 server
 #   tools/build_bundle.sh --python-version 3.12               # different target
 #
@@ -22,9 +22,11 @@ set -euo pipefail
 
 PLATFORM="manylinux2014_x86_64"
 PY_VERSION="3.11"
+COMMIT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --commit) COMMIT="$2"; shift 2 ;;
     --platform) PLATFORM="$2"; shift 2 ;;
     --python-version) PY_VERSION="$2"; shift 2 ;;
     -h|--help)
@@ -36,8 +38,17 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION=$(grep -E '^version' pyproject.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-if [[ -z "$VERSION" ]]; then echo "could not extract version from pyproject.toml"; exit 1; fi
+if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || [[ "$(git rev-parse --verify "$COMMIT^{commit}")" != "$COMMIT" ]]; then
+  echo "Pass the full approved Git commit via --commit" >&2
+  exit 1
+fi
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+mkdir "$WORK/source"
+git archive "$COMMIT" | tar -xf - -C "$WORK/source"
+cd "$WORK/source"
+VERSION=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' pyproject.toml)
+[[ -n "$VERSION" ]] || { echo "Invalid bundle version in approved tree" >&2; exit 1; }
 
 if [[ -n "${PIP:-}" ]]; then
   PIP_CMD=("$PIP")
@@ -53,9 +64,9 @@ else
 fi
 
 BUILD="dist/build"
-OUT="dist/ping-app-${VERSION}.tar.gz"
+OUT="$ROOT/dist/ping-app-${VERSION}-${COMMIT}.tar.gz"
+mkdir -p "$ROOT/dist"
 
-rm -rf "$BUILD" "$OUT"
 mkdir -p "$BUILD/wheels"
 
 echo "[bundle] version : $VERSION"
@@ -105,7 +116,7 @@ echo "[bundle] downloading wheels..."
 # when each was pinned via pip-compile, so the above is sufficient when
 # requirements.txt is a full lockfile).
 
-ls "$BUILD/wheels" | head -20
+find "$BUILD/wheels" -maxdepth 1 -name '*.whl' -print
 echo "[bundle] $(ls "$BUILD/wheels" | wc -l) wheels collected"
 echo
 
@@ -116,6 +127,7 @@ cp -a static "$BUILD/static"
 cp -a deploy "$BUILD/deploy"
 cp requirements.txt "$BUILD/"
 cp install.sh       "$BUILD/"
+printf '%s\n' "$COMMIT" > "$BUILD/source-commit"
 # Ship the whole README set — README.md cross-links the others.
 cp LICENSE README.md README-*.md "$BUILD/"
 
@@ -144,10 +156,10 @@ SHA=$( (sha256sum "$OUT" 2>/dev/null || shasum -a 256 "$OUT") | awk '{print $1}'
 
 echo
 echo "[bundle] done."
+echo "  source: $COMMIT"
 echo "  file : $OUT"
 echo "  size : $SIZE"
 echo "  sha  : $SHA"
 echo
-echo "Transfer to server (USB / SCP):"
-echo "  scp $OUT user@server:/tmp/"
-echo "  ssh user@server 'sudo tar -xzf /tmp/$(basename "$OUT") -C /tmp/ && sudo /tmp/ping-app-${VERSION}/install.sh'"
+echo "Record this SHA-256 with the approved release through a trusted channel."
+echo "On the target, run the trusted offline verifier against the recorded digest before extraction."

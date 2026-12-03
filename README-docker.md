@@ -8,8 +8,7 @@ private LAN.
 - Compose service: `ping-app`
 - Image name: `ping-app:local`
 - Container name: `ping-app`
-- HTTP bind: `0.0.0.0:8000`
-- LAN URL: `http://<linux-host-ip>:8000/`
+- HTTP bind: `127.0.0.1:8000`
 - Local host URL: `http://127.0.0.1:8000/`
 - Network mode: `host`
 - Database path in container: `/var/lib/ping-app/ping.db`
@@ -20,8 +19,8 @@ interfaces and runs ICMP pings from the Linux host network namespace. A normal
 Docker bridge network would expose container interfaces instead of the host LAN
 interfaces and would make network diagnostics misleading.
 
-Because host networking is used, `compose.yaml` does not define `ports:`. Open
-TCP/8000 on the Linux firewall if other LAN clients cannot reach the dashboard.
+Host networking uses no port publication. Keep the upstream on loopback.
+See [Access profiles](README.md#access-profiles) for authenticated LAN access.
 
 ## Start
 
@@ -69,7 +68,7 @@ Do not delete the volume unless host/group/history data can be discarded.
 
 There are no runtime secrets by default. Environment values in `compose.yaml`
 are plain app settings for bind address, port, retention, ping concurrency, and
-database path.
+database path. Authenticated proxy mode additionally uses the proxy token.
 
 ## Verification Performed
 

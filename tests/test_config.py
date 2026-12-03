@@ -22,7 +22,7 @@ def _isolated_settings() -> Iterator[None]:
 def test_defaults() -> None:
     s = Settings()
     assert s.port == 8000
-    assert s.bind_host == "0.0.0.0"
+    assert s.bind_host == "127.0.0.1"
     assert s.cors_origins == []
     assert s.db_path == Path("data/ping.db")
 
