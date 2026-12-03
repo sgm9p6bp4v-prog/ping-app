@@ -380,7 +380,7 @@ with mode 0600. The database restore leaves it in place.
    and stopped-service checks for both Compose variants.
 3. Run `python3 tools/restore_db.py activate BACKUP.db ACTIVE.db ROLLBACK_DIR --service-stopped`.
    Choose a new rollback directory beside the active DB. The tool preserves
-   the displaced DB and any WAL/SHM there before switching. If any step
+   the displaced DB and any WAL, SHM or rollback journal there before switching. If any step
    fails after that point, keep the service stopped and restore the saved set.
 4. Start the bound service and check its loopback readiness plus an expected
    application record. On failure stop it again, restore the original files

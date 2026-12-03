@@ -5,7 +5,7 @@ import {createReadStream, statSync} from "node:fs";
 import path from "node:path";
 import test, {before, after} from "node:test";
 
-const {chromium} = createRequire(import.meta.url)("/fixtures/node_modules/playwright");
+const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
 const root = path.resolve("static");
 let browser, server, origin;
 
@@ -24,7 +24,7 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
-  browser = await chromium.launch({executablePath: "/usr/lib/chromium/chromium",
+  browser = await chromium.launch({executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
     args: ["--disable-background-networking", "--disable-dev-shm-usage"]});
 });
 
@@ -179,7 +179,7 @@ for (const width of [375, 1280]) {
   test(`P-D7 direct edit and focus isolation at ${width}px`, async () => {
     await fixture(async page => {
       if (process.env.PING_VISUAL === "1") {
-        await page.screenshot({path: `/repo/ping-hero-${width}.png`, animations: "disabled"});
+        await page.screenshot({path: path.join(process.env.PING_BROWSER_EVIDENCE || ".", `ping-hero-${width}.png`), animations: "disabled"});
       }
       const card = page.locator('[data-host-id="1"]').first();
       await card.focus();
@@ -200,7 +200,7 @@ for (const width of [375, 1280]) {
               success: !last, rtt_ms: last ? null : 8 + (index * 7) % 18});
           }
         });
-        await page.screenshot({path: `/repo/ping-details-${width}.png`, animations: "disabled"});
+        await page.screenshot({path: path.join(process.env.PING_BROWSER_EVIDENCE || ".", `ping-details-${width}.png`), animations: "disabled"});
       }
       await page.keyboard.press("Escape");
       assert.equal(await page.evaluate(() => document.activeElement.dataset.hostId), "1");

@@ -22,8 +22,13 @@ REQUIRED_COLUMNS = {
 }
 
 
+TARGET_TABLES = ("hosts", "samples", "events")
+TARGET_COLUMNS = {"host_id", "version", "address", "changed_at"}
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
 def files(db: Path) -> tuple[Path, ...]:
-    return (db, Path(str(db) + "-wal"), Path(str(db) + "-shm"))
+    return (db, *(db.with_name(db.name + suffix) for suffix in SQLITE_SIDECARS))
 
 
 def validate(db: Path) -> None:
@@ -34,10 +39,37 @@ def validate(db: Path) -> None:
             raise ValueError("SQLite integrity check failed")
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("SQLite foreign key check failed")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+        columns_by_table = {}
         for table, columns in REQUIRED_COLUMNS.items():
             present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-            if not columns <= present:
-                raise ValueError(f"Missing columns in {table}")
+            if table not in tables or not columns <= present:
+                raise ValueError(f"Missing table or columns in {table}")
+            columns_by_table[table] = present
+
+        # A legacy backup has no version columns and can be migrated at startup.
+        versioned = {table for table in TARGET_TABLES if "target_version" in columns_by_table[table]}
+        if not versioned and "host_targets" not in tables:
+            return
+
+        target_columns = {row[1] for row in conn.execute("PRAGMA table_info(host_targets)")}
+        if versioned != set(TARGET_TABLES) or "host_targets" not in tables or not TARGET_COLUMNS <= target_columns:
+            raise ValueError("Incomplete SQLite target history schema")
+        if conn.execute("""
+            SELECT 1 FROM hosts h WHERE NOT EXISTS (
+                SELECT 1 FROM host_targets t
+                WHERE t.host_id = h.id AND t.version = h.target_version AND t.address = h.address
+            ) LIMIT 1
+        """).fetchone():
+            raise ValueError("SQLite host has no matching current target")
+        for table in ("samples", "events"):
+            if conn.execute(f"""
+                SELECT 1 FROM {table} m WHERE NOT EXISTS (
+                    SELECT 1 FROM host_targets t
+                    WHERE t.host_id = m.host_id AND t.version = m.target_version
+                ) LIMIT 1
+            """).fetchone():
+                raise ValueError(f"SQLite {table} contain an unknown target")
 
 
 def _sync_directory(path: Path) -> None:
@@ -83,9 +115,9 @@ def activate(backup: Path, active: Path, rollback: Path) -> None:
         _sync_directory(rollback)
         _sync_directory(rollback.parent)
         # A complete rollback copy is durable before modifying the active set.
+        os.replace(staged, active)
         for sidecar in original_paths[1:]:
             sidecar.unlink()
-        os.replace(staged, active)
         _sync_directory(active.parent)
 
 
