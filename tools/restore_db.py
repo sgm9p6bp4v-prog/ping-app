@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 REQUIRED_COLUMNS = {
@@ -96,6 +96,26 @@ def _copy_owned(src: Path, dest: Path) -> None:
         os.fsync(fp.fileno())
 
 
+def _replace_generation(active: Path, staged: Path, workspace: Path) -> None:
+    """Switch the database last and undo sidecar changes if the switch fails."""
+    displaced = workspace / "displaced"
+    displaced.mkdir()
+    with ExitStack() as undo:
+        for sidecar in _existing_regular_files(active):
+            if sidecar == active:
+                continue
+            previous = displaced / sidecar.name
+            os.replace(sidecar, previous)
+            undo.callback(os.replace, previous, sidecar)
+        for path, sidecar in zip(files(staged)[1:], files(active)[1:], strict=True):
+            if path.exists():
+                os.replace(path, sidecar)
+                undo.callback(sidecar.unlink)
+        os.replace(staged, active)
+        undo.pop_all()
+    _sync_directory(active.parent)
+
+
 def activate(backup: Path, active: Path, rollback: Path) -> None:
     """Operator has stopped the service and owns the target directory."""
     if backup.resolve() == active.resolve() or rollback.parent.resolve() != active.parent.resolve():
@@ -104,12 +124,14 @@ def activate(backup: Path, active: Path, rollback: Path) -> None:
     original = active.lstat()
     if not stat.S_ISREG(original.st_mode):
         raise ValueError("Active DB must be a regular file")
+    if os.path.samestat(backup.stat(), original):
+        raise ValueError("Backup must be distinct from the active DB")
     original_paths = _existing_regular_files(active)
-    rollback.mkdir(mode=0o700)
-    for src in original_paths:
-        _copy_owned(src, rollback / src.name)
-    with tempfile.TemporaryDirectory(dir=rollback) as temp:
-        staged = Path(temp) / "candidate.db"
+    if os.path.lexists(rollback):
+        raise FileExistsError(f"Rollback directory already exists: {rollback}")
+    with tempfile.TemporaryDirectory(dir=active.parent, prefix=".restore-") as temp:
+        workspace = Path(temp)
+        staged = workspace / "candidate.db"
         shutil.copyfile(backup, staged)
         validate(staged)
         os.chmod(staged, stat.S_IMODE(original.st_mode))
@@ -117,13 +139,17 @@ def activate(backup: Path, active: Path, rollback: Path) -> None:
             os.chown(staged, original.st_uid, original.st_gid)
         with staged.open("rb") as fp:
             os.fsync(fp.fileno())
-        _sync_directory(rollback)
+
+        saved = workspace / "saved"
+        saved.mkdir(mode=0o700)
+        for src in original_paths:
+            _copy_owned(src, saved / src.name)
+        _sync_directory(saved)
+        # Publish only a complete rollback copy, before touching the active set.
+        os.rename(saved, rollback)
+        _sync_directory(workspace)
         _sync_directory(rollback.parent)
-        # A complete rollback copy is durable before modifying the active set.
-        os.replace(staged, active)
-        for sidecar in original_paths[1:]:
-            sidecar.unlink()
-        _sync_directory(active.parent)
+        _replace_generation(active, staged, workspace)
 
 
 def rollback_to(active: Path, rollback: Path) -> None:
@@ -133,19 +159,13 @@ def rollback_to(active: Path, rollback: Path) -> None:
         raise ValueError("Missing rollback database")
     saved_paths = _existing_regular_files(saved)
     _existing_regular_files(active)
-    with tempfile.TemporaryDirectory(dir=rollback) as temp:
-        staged_dir = Path(temp)
+    with tempfile.TemporaryDirectory(dir=active.parent, prefix=".restore-") as temp:
+        workspace = Path(temp)
+        staged = workspace / "candidate"
+        staged.mkdir()
         for src in saved_paths:
-            _copy_owned(src, staged_dir / src.name)
-        # If replacing the database fails, the active sidecars still belong to it.
-        os.replace(staged_dir / active.name, active)
-        for sidecar in files(active)[1:]:
-            staged = staged_dir / sidecar.name
-            if staged.exists():
-                os.replace(staged, sidecar)
-            else:
-                sidecar.unlink(missing_ok=True)
-        _sync_directory(active.parent)
+            _copy_owned(src, staged / src.name)
+        _replace_generation(active, staged / active.name, workspace)
 
 
 def main() -> None:

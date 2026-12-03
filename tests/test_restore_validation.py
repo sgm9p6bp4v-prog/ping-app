@@ -147,3 +147,132 @@ def test_rollback_rejects_nonregular_sidecar_before_touching_active_files(restor
         restore.rollback_to(active, rollback)
     assert active.read_bytes() == b"active DB"
     assert wal.read_bytes() == b"active WAL"
+
+
+def test_failed_snapshot_copy_can_retry_with_the_same_rollback_path(
+    restore, tmp_path, monkeypatch,
+):
+    backup = tmp_path / "backup.db"
+    active = tmp_path / "active.db"
+    rollback = tmp_path / "rollback"
+    create_backup(backup)
+    create_backup(active)
+    with closing(sqlite3.connect(backup)) as conn, conn:
+        conn.execute("UPDATE hosts SET name = 'restored'")
+    original = active.read_bytes()
+    wal = active.with_name(active.name + "-wal")
+    wal.write_bytes(b"old WAL")
+    copy_owned = restore._copy_owned
+
+    def fail_copy(src, dest):
+        if src == wal:
+            raise OSError("snapshot copy interrupted")
+        copy_owned(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(restore, "_copy_owned", fail_copy)
+        with pytest.raises(OSError, match="snapshot copy interrupted"):
+            restore.activate(backup, active, rollback)
+    assert active.read_bytes() == original
+    assert wal.read_bytes() == b"old WAL"
+    assert not rollback.exists()
+
+    restore.activate(backup, active, rollback)
+    assert active.read_bytes() == backup.read_bytes()
+    assert not wal.exists()
+    assert (rollback / active.name).read_bytes() == original
+    assert (rollback / wal.name).read_bytes() == b"old WAL"
+
+
+def test_activate_keeps_original_generation_when_detaching_sidecar_fails(
+    restore, tmp_path, monkeypatch,
+):
+    backup = tmp_path / "backup.db"
+    active = tmp_path / "active.db"
+    rollback = tmp_path / "rollback"
+    create_backup(backup)
+    create_backup(active)
+    with closing(sqlite3.connect(backup)) as conn, conn:
+        conn.execute("UPDATE hosts SET name = 'restored'")
+    wal, shm = restore.files(active)[1:3]
+    wal.write_bytes(b"current WAL")
+    shm.write_bytes(b"current SHM")
+    original = active.read_bytes()
+    replace = os.replace
+    unlink = Path.unlink
+
+    def fail_move(src, dest):
+        if src == shm:
+            raise OSError("sidecar move interrupted")
+        return replace(src, dest)
+
+    def fail_removal(path, *args, **kwargs):
+        if path == shm:
+            raise OSError("sidecar move interrupted")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fail_move)
+    monkeypatch.setattr(Path, "unlink", fail_removal)
+    with pytest.raises(OSError, match="sidecar move interrupted"):
+        restore.activate(backup, active, rollback)
+    assert active.read_bytes() == original
+    assert wal.read_bytes() == b"current WAL"
+    assert shm.read_bytes() == b"current SHM"
+    assert (rollback / active.name).read_bytes() == original
+
+
+@pytest.mark.parametrize("active_has_shm", [False, True])
+def test_failed_rollback_sidecar_install_preserves_the_active_generation(
+    restore, tmp_path, monkeypatch, active_has_shm,
+):
+    active = tmp_path / "active.db"
+    rollback = tmp_path / "rollback"
+    rollback.mkdir()
+    active.write_bytes(b"active DB")
+    wal, shm, journal = restore.files(active)[1:]
+    wal.write_bytes(b"active WAL")
+    if active_has_shm:
+        shm.write_bytes(b"active SHM")
+    (rollback / active.name).write_bytes(b"saved DB")
+    (rollback / shm.name).write_bytes(b"saved SHM")
+    (rollback / journal.name).write_bytes(b"saved journal")
+    replace = os.replace
+
+    def fail_install(src, dest):
+        if dest == journal:
+            raise OSError("sidecar install interrupted")
+        return replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_install)
+        with pytest.raises(OSError, match="sidecar install interrupted"):
+            restore.rollback_to(active, rollback)
+    assert active.read_bytes() == b"active DB"
+    assert wal.read_bytes() == b"active WAL"
+    if active_has_shm:
+        assert shm.read_bytes() == b"active SHM"
+    else:
+        assert not shm.exists()
+    assert not journal.exists()
+
+    restore.rollback_to(active, rollback)
+    assert active.read_bytes() == b"saved DB"
+    assert not wal.exists()
+    assert shm.read_bytes() == b"saved SHM"
+    assert journal.read_bytes() == b"saved journal"
+
+
+def test_activate_rejects_backup_hardlinked_to_active_db(restore, tmp_path):
+    active = tmp_path / "active.db"
+    backup = tmp_path / "backup.db"
+    rollback = tmp_path / "rollback"
+    create_backup(active)
+    backup.hardlink_to(active)
+    wal = active.with_name(active.name + "-wal")
+    wal.write_bytes(b"newer data not present in the hardlinked file")
+
+    with pytest.raises(ValueError, match="Backup must be distinct"):
+        restore.activate(backup, active, rollback)
+    assert backup.samefile(active)
+    assert wal.exists()
+    assert not rollback.exists()

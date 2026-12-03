@@ -234,6 +234,17 @@ def test_bundle_verification_bind_source_and_use_the_verified_snapshot(tmp_path)
     assert good.returncode == 0, (good.stdout, good.stderr)
     assert "synthetic installer reached" in good.stdout
 
+    # The verifier must extract the hashed copy even if the original path changes.
+    executable(tmp_path / "tar", 'printf changed > "$ORIGINAL_ARCHIVE"\nexec /usr/bin/tar "$@"\n')
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "ORIGINAL_ARCHIVE": str(archive)}
+    swapped = subprocess.run(
+        [*cmd, commit, "--install"],
+        env=env, capture_output=True, text=True, timeout=6, check=False,
+    )
+    assert archive.read_bytes() == b"changed"
+    assert swapped.returncode == 0, (swapped.stdout, swapped.stderr)
+    assert "synthetic installer reached" in swapped.stdout
+
 
 def test_bundle_builder_sources_an_approved_commit_not_dirty_worktree(tmp_path):
     import shutil

@@ -74,6 +74,35 @@ async def test_proxy_mode_requires_key_for_rest_and_websocket(settings_env):
         assert [event["type"] for event in accepted[:2]] == ["websocket.accept", "websocket.send"]
 
 
+@pytest.mark.parametrize(
+    ("presented", "status"),
+    [
+        ([], 403),
+        ([b""], 403),
+        ([PROXY_TOKEN[:-1].encode()], 403),
+        ([(PROXY_TOKEN[:-1] + "1").encode()], 403),
+        ([PROXY_TOKEN[:-1].encode() + b"\xff"], 403),
+        ([b"incorrect", PROXY_TOKEN.encode()], 403),
+        ([PROXY_TOKEN.encode(), PROXY_TOKEN.encode()], 403),
+        ([PROXY_TOKEN.encode()], 200),
+    ],
+    ids=["missing", "empty", "short", "wrong-byte", "non-ascii", "mixed", "duplicate", "exact"],
+)
+async def test_proxy_authentication_requires_one_exact_header(settings_env, presented, status):
+    settings_env.setenv("PING_PROXY_TOKEN", PROXY_TOKEN)
+    settings_env.setenv("PING_CORS_ORIGINS", '["https://proxy.invalid"]')
+    app = create_app()
+    transport = ASGITransport(app=app, client=("192.0.2.10", 1234))
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=transport, base_url="https://proxy.invalid") as client,
+    ):
+        response = await client.get(
+            "/api/hosts", headers=[(b"x-ping-proxy-token", value) for value in presented],
+        )
+    assert response.status_code == status
+
+
 async def websocket_exchange(app, headers):
     scope = {
         "type": "websocket",
