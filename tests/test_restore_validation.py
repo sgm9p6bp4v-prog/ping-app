@@ -95,3 +95,55 @@ def test_activate_checks_for_journal_and_keeps_sidecars_if_swap_fails(
     assert active.read_bytes() == original
     assert sidecar.read_bytes() == b"existing active WAL"
     assert (rollback / sidecar.name).read_bytes() == sidecar.read_bytes()
+
+
+@pytest.mark.parametrize("saved_has_wal", [False, True])
+def test_rollback_keeps_active_generation_when_database_swap_fails(
+    restore, tmp_path, monkeypatch, saved_has_wal,
+):
+    active = tmp_path / "active.db"
+    rollback = tmp_path / "rollback"
+    rollback.mkdir()
+    active.write_bytes(b"active DB")
+    (rollback / active.name).write_bytes(b"saved DB")
+    wal = active.with_name(active.name + "-wal")
+    wal.write_bytes(b"active WAL")
+    if saved_has_wal:
+        (rollback / wal.name).write_bytes(b"saved WAL")
+    replace = os.replace
+
+    def fail_db_swap(src, dest):
+        if dest == active:
+            raise OSError("injected replacement failure")
+        replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_db_swap)
+        with pytest.raises(OSError, match="replacement failure"):
+            restore.rollback_to(active, rollback)
+    assert active.read_bytes() == b"active DB"
+    assert wal.read_bytes() == b"active WAL"
+
+    restore.rollback_to(active, rollback)
+    assert active.read_bytes() == b"saved DB"
+    if saved_has_wal:
+        assert wal.read_bytes() == b"saved WAL"
+        assert (rollback / wal.name).read_bytes() == b"saved WAL"
+    else:
+        assert not wal.exists()
+
+
+def test_rollback_rejects_nonregular_sidecar_before_touching_active_files(restore, tmp_path):
+    active = tmp_path / "active.db"
+    rollback = tmp_path / "rollback"
+    rollback.mkdir()
+    active.write_bytes(b"active DB")
+    (rollback / active.name).write_bytes(b"saved DB")
+    wal = active.with_name(active.name + "-wal")
+    wal.write_bytes(b"active WAL")
+    active.with_name(active.name + "-shm").mkdir()
+
+    with pytest.raises(ValueError, match="Unexpected SQLite file type"):
+        restore.rollback_to(active, rollback)
+    assert active.read_bytes() == b"active DB"
+    assert wal.read_bytes() == b"active WAL"

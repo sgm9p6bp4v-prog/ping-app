@@ -7,6 +7,7 @@ these tests use a mock subprocess and verify scheduler bookkeeping.
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -96,6 +97,25 @@ async def test_do_ping_returns_dict_on_failure() -> None:
     assert r["success"] is False
     assert r["host"] == "x"
     assert "ts" in r
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "output", "success", "error"),
+    [
+        (0, "64 bytes: icmp_seq=1 ttl=64 time=1.5 ms", True, None),
+        (2, "64 bytes: icmp_seq=1 ttl=64 time=1.5 ms", False, "ping exited with status 2"),
+        (1, "Destination Host Unreachable", False, "Host unreachable"),
+    ],
+)
+async def test_do_ping_honors_process_status(exit_code, output, success, error) -> None:
+    command = [sys.executable, "-c", f"print({output!r}); raise SystemExit({exit_code})"]
+    with patch("netping.pinger.build_ping_command", return_value=command), patch(
+        "netping.pinger.platform.system", return_value="Linux",
+    ):
+        result = await do_ping("192.0.2.1")
+    assert result["success"] is success
+    assert result["rtt_ms"] == (1.5 if success else None)
+    assert result["error"] == error
 
 
 async def test_scheduler_reconcile_spawns_and_cancels(store: Store) -> None:

@@ -54,11 +54,15 @@ def _validate_address(value: str) -> str:
     if not v:
         raise ValueError("address must not be empty")
     try:
-        ipaddress.ip_address(v)
-        return v
+        address = ipaddress.ip_address(v)
     except ValueError:
-        pass
-    if _HOSTNAME_RE.match(v):
+        if _HOSTNAME_RE.fullmatch(v):
+            return v
+    else:
+        if isinstance(address, ipaddress.IPv6Address) and (
+            (scope := address.scope_id) and (not scope.isprintable() or any(c.isspace() for c in scope))
+        ):
+            raise ValueError("IPv6 scope must not contain whitespace or control characters")
         return v
     raise ValueError(f"address {value!r} is neither a valid IP nor hostname")
 

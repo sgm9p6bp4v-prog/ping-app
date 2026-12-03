@@ -118,6 +118,10 @@ async def do_ping(
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 2.0)
         output = stdout.decode(errors="replace") + stderr.decode(errors="replace")
         parsed = parse_ping_output(output, platform.system())
+        if proc.returncode and parsed["success"]:
+            parsed = {
+                "success": False, "rtt_ms": None, "error": f"ping exited with status {proc.returncode}",
+            }
     except (TimeoutError, asyncio.CancelledError) as exc:
         async def reap() -> None:
             try:

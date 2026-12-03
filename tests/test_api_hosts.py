@@ -85,6 +85,21 @@ async def test_create_host_accepts_ipv6(client: AsyncClient) -> None:
     assert r.status_code == 201
 
 
+@pytest.mark.parametrize("scope", ["eth 0", "eth\x000", "eth\n0"])
+async def test_invalid_ipv6_scope_rejected_on_create_and_patch(client: AsyncClient, scope) -> None:
+    invalid = f"fe80::1%{scope}"
+    rejected = await client.post("/api/hosts", json={"name": "v6", "address": invalid})
+    assert rejected.status_code == 422
+
+    address = "fe80::1%eth0.100"
+    created = await client.post("/api/hosts", json={"name": "v6", "address": address})
+    assert created.status_code == 201
+    url = f"/api/hosts/{created.json()['id']}"
+    rejected = await client.patch(url, json={"address": invalid})
+    assert rejected.status_code == 422
+    assert (await client.get(url)).json()["address"] == address
+
+
 async def test_create_host_rejects_interval_out_of_range(client: AsyncClient) -> None:
     r = await client.post(
         "/api/hosts", json={"name": "x", "address": "1.1.1.1", "interval_s": 0.05}

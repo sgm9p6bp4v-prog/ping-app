@@ -31,6 +31,13 @@ def files(db: Path) -> tuple[Path, ...]:
     return (db, *(db.with_name(db.name + suffix) for suffix in SQLITE_SIDECARS))
 
 
+def _existing_regular_files(db: Path) -> tuple[Path, ...]:
+    existing = tuple(path for path in files(db) if os.path.lexists(path))
+    if any(not stat.S_ISREG(path.lstat().st_mode) for path in existing):
+        raise ValueError("Unexpected SQLite file type")
+    return existing
+
+
 def validate(db: Path) -> None:
     if not db.is_file() or db.is_symlink() or any(os.path.lexists(p) for p in files(db)[1:]):
         raise ValueError("Restore requires a standalone SQLite backup")
@@ -97,11 +104,9 @@ def activate(backup: Path, active: Path, rollback: Path) -> None:
     original = active.lstat()
     if not stat.S_ISREG(original.st_mode):
         raise ValueError("Active DB must be a regular file")
+    original_paths = _existing_regular_files(active)
     rollback.mkdir(mode=0o700)
-    original_paths = tuple(p for p in files(active) if os.path.lexists(p))
     for src in original_paths:
-        if not stat.S_ISREG(src.lstat().st_mode):
-            raise ValueError("Unexpected SQLite file type")
         _copy_owned(src, rollback / src.name)
     with tempfile.TemporaryDirectory(dir=rollback) as temp:
         staged = Path(temp) / "candidate.db"
@@ -126,19 +131,20 @@ def rollback_to(active: Path, rollback: Path) -> None:
     saved = rollback / active.name
     if not saved.is_file() or saved.is_symlink():
         raise ValueError("Missing rollback database")
-    for src in files(saved):
-        if os.path.lexists(src) and not stat.S_ISREG(src.lstat().st_mode):
-            raise ValueError("Unexpected rollback file type")
+    saved_paths = _existing_regular_files(saved)
+    _existing_regular_files(active)
     with tempfile.TemporaryDirectory(dir=rollback) as temp:
         staged_dir = Path(temp)
-        for src in files(saved):
-            if src.exists():
-                _copy_owned(src, staged_dir / src.name)
+        for src in saved_paths:
+            _copy_owned(src, staged_dir / src.name)
+        # If replacing the database fails, the active sidecars still belong to it.
+        os.replace(staged_dir / active.name, active)
         for sidecar in files(active)[1:]:
-            sidecar.unlink(missing_ok=True)
-        for src in reversed(files(staged_dir / active.name)):
-            if src.exists():
-                os.replace(src, active.with_name(src.name))
+            staged = staged_dir / sidecar.name
+            if staged.exists():
+                os.replace(staged, sidecar)
+            else:
+                sidecar.unlink(missing_ok=True)
         _sync_directory(active.parent)
 
 
