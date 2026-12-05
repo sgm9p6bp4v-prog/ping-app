@@ -61,8 +61,8 @@ def main(*, check_bind: bool = False) -> int:
         return 0
     release_path = Path(__file__).resolve().parents[2] / "release-id"
     try:
-        release = release_path.read_text().strip()
-    except OSError as exc:
+        release = release_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"unable to read release-id: {exc}", file=sys.stderr)
         return 1
     if not release:
