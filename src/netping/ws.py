@@ -22,6 +22,12 @@ SEND_TIMEOUT = 0.25
 CLOSE_TIMEOUT = 0.1
 
 
+def _encode_message(message: dict[str, Any]) -> str:
+    if not isinstance(message, dict):
+        raise ValueError("WebSocket message must be a dict")
+    return json.dumps(message, default=str, allow_nan=False)
+
+
 class WebSocketHub:
     def __init__(self) -> None:
         self._clients: dict[WebSocket, asyncio.Event] = {}
@@ -31,10 +37,15 @@ class WebSocketHub:
         await ws.accept()
         closed = asyncio.Event()
         async with self._lock:
+            previous = self._clients.get(ws)
+            if previous is not None:
+                previous.set()
             self._clients[ws] = closed
         return closed
 
     async def disconnect(self, ws: WebSocket, *, code: int = 1000) -> None:
+        if isinstance(code, bool) or not isinstance(code, int) or not (1000 <= code <= 4999):
+            raise ValueError("WebSocket close code must be an integer between 1000 and 4999")
         async with self._lock:
             closed = self._clients.pop(ws, None)
         if closed is None:
@@ -48,7 +59,7 @@ class WebSocketHub:
             closed.set()
 
     async def broadcast(self, message: dict[str, Any]) -> None:
-        payload = json.dumps(message, default=str)
+        payload = _encode_message(message)
         async with self._lock:
             clients = list(self._clients)
         # Send to all clients concurrently with a per-client timeout so a single
@@ -72,6 +83,6 @@ class WebSocketHub:
     async def snapshot_to(self, ws: WebSocket, messages: Iterable[dict[str, Any]]) -> bool:
         """Send a sequence of one-off messages to a single client (e.g. on reconnect)."""
         for m in messages:
-            if not await self._send_one(ws, json.dumps(m, default=str)):
+            if not await self._send_one(ws, _encode_message(m)):
                 return False
         return True
