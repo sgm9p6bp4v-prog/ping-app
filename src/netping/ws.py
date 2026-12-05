@@ -82,7 +82,8 @@ class WebSocketHub:
 
     async def snapshot_to(self, ws: WebSocket, messages: Iterable[dict[str, Any]]) -> bool:
         """Send a sequence of one-off messages to a single client (e.g. on reconnect)."""
-        for m in messages:
-            if not await self._send_one(ws, _encode_message(m)):
+        payloads = [_encode_message(m) for m in messages]
+        for payload in payloads:
+            if not await self._send_one(ws, payload):
                 return False
         return True
