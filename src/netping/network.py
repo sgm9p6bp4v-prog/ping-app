@@ -350,6 +350,7 @@ def _run(cmd: list[str]) -> str:
             check=False,
             env=_command_env(),
             text=True,
+            errors="replace",
             timeout=0.8,
         )
     except (OSError, subprocess.TimeoutExpired):
