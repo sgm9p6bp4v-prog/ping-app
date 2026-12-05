@@ -242,8 +242,17 @@ class PingScheduler:
         broadcaster: Broadcaster | None = None,
         sample_observer: SampleObserver | None = None,
     ) -> None:
+        if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
+            raise ValueError("max_concurrent must be a positive integer")
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or not 0 < timeout_s <= 300
+        ):
+            raise ValueError("timeout_s must be a finite number in (0, 300]")
         self.store = store
-        self.timeout_s = timeout_s
+        self.timeout_s = float(timeout_s)
         self.semaphore = asyncio.Semaphore(max_concurrent)
         self.broadcaster = broadcaster
         self.sample_observer = sample_observer
@@ -303,7 +312,9 @@ class PingScheduler:
     def set_ping_interface(
         self, interface: str | None, *, source_address: str | None = None
     ) -> None:
-        binding = (interface or None, source_address if interface else None)
+        validated_interface = _validate_ping_interface(interface or None)
+        validated_source = _validate_source_address(source_address if validated_interface else None)
+        binding = (validated_interface, validated_source)
         if binding != (self.ping_interface, self.ping_source_address):
             self.ping_interface, self.ping_source_address = binding
             self._binding_generation += 1
