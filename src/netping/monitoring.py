@@ -112,12 +112,14 @@ class MonitoringController:
         async with self._lock:
             self._run_id += 1
             self._cancel_auto_stop()
-            if self._active:
-                await self.scheduler.stop()
+            try:
+                if self._active:
+                    await self.scheduler.stop()
+            finally:
                 self._active = False
-            self._expires_at = None
-            self._clear_packet_limit()
-            await self._broadcast()
+                self._expires_at = None
+                self._clear_packet_limit()
+                await self._broadcast()
             log.info("monitoring stopped")
             return self.status()
 
