@@ -27,6 +27,7 @@ from .ws import WebSocketHub
 
 log = logging.getLogger(__name__)
 _UNSET = object()
+_MAX_DURATION_S = 86400 * 365
 
 
 class NoMonitoringTargetsError(ValueError):
@@ -46,8 +47,9 @@ class MonitoringController:
             or not isinstance(duration_s, (int, float))
             or not math.isfinite(duration_s)
             or duration_s <= 0
+            or duration_s > _MAX_DURATION_S
         ):
-            raise ValueError("duration_s must be a finite positive number")
+            raise ValueError("duration_s must be a finite positive number up to 1 year")
         self.scheduler = scheduler
         self.hub = hub
         self.duration_s = duration_s
@@ -93,7 +95,7 @@ class MonitoringController:
             if packet_limit is _UNSET:
                 self._expires_at = datetime.now(UTC) + timedelta(seconds=self.duration_s)
                 self._auto_stop_task = asyncio.create_task(
-                    self._auto_stop(), name="monitoring-auto-stop"
+                    self._auto_stop(self._run_id), name="monitoring-auto-stop"
                 )
             else:
                 self._expires_at = None
@@ -150,7 +152,11 @@ class MonitoringController:
     async def shutdown(self) -> None:
         """Lifespan shutdown helper: stop scheduler if running, no broadcast."""
         self._run_id += 1
+        auto_stop_task = self._auto_stop_task
         self._cancel_auto_stop()
+        if auto_stop_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await auto_stop_task
         if self._active:
             await self.scheduler.stop()
             self._active = False
@@ -222,20 +228,21 @@ class MonitoringController:
             self._auto_stop_task.cancel()
         self._auto_stop_task = None
 
-    async def _auto_stop(self) -> None:
+    async def _auto_stop(self, run_id: int) -> None:
         try:
             await asyncio.sleep(self.duration_s)
         except asyncio.CancelledError:
             return
         # Reach here only if not cancelled.
-        log.info("monitoring auto-stop firing after %ds", self.duration_s)
         async with self._lock:
-            if self._active:
-                with contextlib.suppress(Exception):
-                    await self.scheduler.stop()
-                self._active = False
-                self._expires_at = None
-                await self._broadcast()
+            if run_id != self._run_id or not self._active:
+                return
+            log.info("monitoring auto-stop firing after %ds", self.duration_s)
+            with contextlib.suppress(Exception):
+                await self.scheduler.stop()
+            self._active = False
+            self._expires_at = None
+            await self._broadcast()
 
     async def _broadcast(self) -> None:
         await self.hub.broadcast({"type": "monitoring_state", **self.status()})
