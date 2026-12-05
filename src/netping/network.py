@@ -220,9 +220,7 @@ def _interface_address_map() -> dict[str, list[str]]:
         if mapped:
             return mapped
     if os_name == "Windows":
-        mapped = _windows_address_map()
-        if mapped:
-            return mapped
+        return _windows_address_map()
     return _ifconfig_address_map()
 
 
