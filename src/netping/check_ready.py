@@ -20,6 +20,8 @@ UNSUPPORTED_BIND = (
 
 def readiness_host(bind_host: str) -> str:
     """Map supported listener addresses to the local HTTP authority."""
+    if not isinstance(bind_host, str):
+        raise ValueError(UNSUPPORTED_BIND)
     if bind_host.lower() == "localhost":
         return "localhost"
     try:
@@ -33,16 +35,35 @@ def readiness_host(bind_host: str) -> str:
     return str(address) if address.version == 4 else f"[{address}]"
 
 
+def readiness_port(raw_port: str) -> int:
+    """Parse and validate PING_PORT in the TCP port range 1..65535."""
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        raise ValueError("PING_PORT must be an integer between 1 and 65535") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("PING_PORT must be an integer between 1 and 65535")
+    return port
+
+
 def main(*, check_bind: bool = False) -> int:
     try:
         probe_host = readiness_host(os.environ.get("PING_BIND_HOST", "127.0.0.1"))
+        port = readiness_port(os.environ.get("PING_PORT", "8000"))
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
     if check_bind:
         return 0
-    release = (Path(__file__).resolve().parents[2] / "release-id").read_text().strip()
-    port = int(os.environ.get("PING_PORT", "8000"))
+    release_path = Path(__file__).resolve().parents[2] / "release-id"
+    try:
+        release = release_path.read_text().strip()
+    except OSError as exc:
+        print(f"unable to read release-id: {exc}", file=sys.stderr)
+        return 1
+    if not release:
+        print("release-id is empty", file=sys.stderr)
+        return 1
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
