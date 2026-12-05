@@ -41,10 +41,11 @@ WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 
 class CSRFGuardMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        normalized_path = "/" + request.url.path.lstrip("/")
         if (
-            request.method in WRITE_METHODS
-            and request.url.path.startswith("/api/")
-            and request.headers.get("x-requested-with") != "fetch"
+            request.method.upper() in WRITE_METHODS
+            and (normalized_path == "/api" or normalized_path.startswith("/api/"))
+            and request.headers.getlist("x-requested-with") != ["fetch"]
         ):
             return JSONResponse(
                 status_code=403, content={"detail": "missing X-Requested-With: fetch"}
