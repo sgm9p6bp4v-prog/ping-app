@@ -64,6 +64,7 @@ class NoCacheStaticFiles(StaticFiles):
     def file_response(self, *args: Any, **kwargs: Any) -> Response:
         response = super().file_response(*args, **kwargs)
         response.headers["Cache-Control"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
 
@@ -139,7 +140,24 @@ async def _network_loop(app: FastAPI) -> None:
             log.exception("network interface refresh failed")
 
 
+def _read_release_id(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        return "source"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "source"
+    value = raw.strip()
+    if not value or len(value) > 128 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return "source"
+    return value
+
+
 async def _purge_loop(store: Store, sample_days: int, event_days: int) -> None:
+    if isinstance(sample_days, bool) or not isinstance(sample_days, int) or sample_days < 1:
+        raise ValueError("sample_days must be a positive integer")
+    if isinstance(event_days, bool) or not isinstance(event_days, int) or event_days < 1:
+        raise ValueError("event_days must be a positive integer")
     while True:
         try:
             await asyncio.sleep(3600)  # once per hour
@@ -170,7 +188,7 @@ def create_app() -> FastAPI:
     )
 
     release_file = Path(__file__).resolve().parents[2] / "release-id"
-    release = release_file.read_text().strip() if release_file.is_file() else "source"
+    release = _read_release_id(release_file)
 
     @app.get("/healthz", include_in_schema=False)
     async def health() -> JSONResponse:
