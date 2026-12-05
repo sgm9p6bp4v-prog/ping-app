@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import math
 import sqlite3
@@ -130,6 +131,8 @@ _ENSURE_GROUP = "INSERT OR IGNORE INTO groups (name, enabled, collapsed) VALUES 
 
 
 def validate_group_name(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("invalid group name")
     has_control = any(ord(char) < 32 or ord(char) == 127 for char in value)
     if not value.strip() or len(value) > 80 or has_control:
         raise ValueError("invalid group name")
@@ -381,6 +384,15 @@ class Store:
         return row["value"] if row else default
 
     async def set_setting(self, key: str, value: str) -> None:
+        if (
+            not isinstance(key, str)
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in key)
+            or not key.strip()
+            or len(key) > 80
+        ):
+            raise ValueError("invalid setting key")
+        if not isinstance(value, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError("invalid setting value")
         async with self._conn() as db:
             await db.execute(
                 "INSERT INTO app_settings (key, value) VALUES (?, ?) "
@@ -498,9 +510,13 @@ class Store:
         sets: list[str] = []
         vals: list[Any] = []
         if enabled is not None:
+            if not isinstance(enabled, bool):
+                raise ValueError("enabled must be a boolean")
             sets.append("enabled = ?")
             vals.append(int(enabled))
         if collapsed is not None:
+            if not isinstance(collapsed, bool):
+                raise ValueError("collapsed must be a boolean")
             sets.append("collapsed = ?")
             vals.append(int(collapsed))
         if not sets:
@@ -577,12 +593,22 @@ class Store:
             return [r["cidr"] for r in await cur.fetchall()]
 
     async def add_group_cidr(self, group_name: str, cidr: str) -> None:
+        if (
+            not isinstance(cidr, str)
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cidr)
+            or not cidr.strip()
+        ):
+            raise ValueError("invalid CIDR")
+        try:
+            normalized_cidr = str(ipaddress.ip_network(cidr.strip(), strict=False))
+        except ValueError as exc:
+            raise ValueError(f"invalid CIDR {cidr!r}") from exc
         async with self._conn() as db:
             await db.execute("BEGIN IMMEDIATE")
             await _ensure_group(db, group_name)
             await db.execute(
                 "INSERT OR IGNORE INTO group_cidrs (group_name, cidr) VALUES (?, ?)",
-                (group_name, cidr),
+                (group_name, normalized_cidr),
             )
             await db.commit()
 
