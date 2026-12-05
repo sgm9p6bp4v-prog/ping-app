@@ -10,6 +10,7 @@ import re
 import socket
 import subprocess
 from dataclasses import dataclass
+from ipaddress import IPv4Address
 from typing import Any
 
 AUTO_INTERFACE = "auto"
@@ -105,8 +106,14 @@ async def ping_binding_for_selection_async(
 
 
 def normalize_interface_selection(name: str | None) -> str:
-    selected = (name or AUTO_INTERFACE).strip()
-    return selected or AUTO_INTERFACE
+    if not isinstance(name, str):
+        return AUTO_INTERFACE
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return AUTO_INTERFACE
+    selected = name.strip()
+    if not selected or selected.startswith("-"):
+        return AUTO_INTERFACE
+    return selected
 
 
 def ping_binding_for_selection(selected_name: str | None) -> tuple[str | None, str | None]:
@@ -166,11 +173,26 @@ def source_address_for_interface(name: str | None) -> str | None:
     return _binding_address(_interface_address_map().get(selected, []))
 
 
+def _valid_ipv4(raw: str) -> str | None:
+    try:
+        return str(IPv4Address(raw))
+    except ValueError:
+        return None
+
+
 def _binding_address(addresses: list[str]) -> str | None:
-    for address in addresses:
-        if not address.startswith(("127.", "169.254.")):
-            return address
-    return addresses[0] if addresses else None
+    valid: list[IPv4Address] = []
+    for raw in addresses:
+        try:
+            addr = IPv4Address(raw)
+        except ValueError:
+            continue
+        if addr.is_unspecified:
+            continue
+        valid.append(addr)
+        if not addr.is_loopback and not addr.is_link_local:
+            return str(addr)
+    return str(valid[0]) if valid else None
 
 
 def _interface_names(address_map: dict[str, list[str]]) -> list[str]:
@@ -211,8 +233,11 @@ def _linux_address_map() -> dict[str, list[str]]:
         match = re.search(r"^\d+:\s+([^:\s]+).*?\binet\s+([0-9.]+)/", line)
         if not match:
             continue
+        address = _valid_ipv4(match.group(2))
+        if not address:
+            continue
         name = match.group(1).split("@", 1)[0]
-        mapped.setdefault(name, []).append(match.group(2))
+        mapped.setdefault(name, []).append(address)
     return mapped
 
 
@@ -223,8 +248,10 @@ def _darwin_address_map() -> dict[str, list[str]]:
     except OSError:
         names = []
     for name in names:
+        if not name or name.startswith("-"):
+            continue
         out = _run(["ipconfig", "getifaddr", name])
-        address = out.strip()
+        address = _valid_ipv4(out.strip())
         if address:
             mapped.setdefault(name, []).append(address)
     fallback = _ifconfig_address_map()
@@ -305,7 +332,9 @@ def _ifconfig_address_map() -> dict[str, list[str]]:
             continue
         match = re.search(r"\binet\s+([0-9.]+)", line)
         if match and not match.group(1).startswith("255."):
-            mapped[current].append(match.group(1))
+            address = _valid_ipv4(match.group(1))
+            if address:
+                mapped[current].append(address)
     return {name: addresses for name, addresses in mapped.items() if addresses}
 
 
