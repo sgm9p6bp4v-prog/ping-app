@@ -43,6 +43,8 @@ def _normalize_cidr(value: str) -> str:
     endpoint so stored and queried forms always match.
 
     Raises ValueError on invalid input."""
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise ValueError("CIDR must not contain control characters")
     try:
         return str(ipaddress.ip_network(value.strip(), strict=False))
     except ValueError as e:
@@ -132,6 +134,16 @@ MONITORING_START_BODY = Body()
 class NetworkInterfacePatch(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+            raise ValueError("network interface name must not contain control characters")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("network interface name must not be empty")
+        return stripped
+
 
 def _store(request: Request) -> Store:
     return request.app.state.store
@@ -168,9 +180,9 @@ async def monitoring_start(
     request: Request,
     payload: Annotated[MonitoringStartIn | None, MONITORING_START_BODY] = None,
 ) -> dict[str, Any]:
-    if payload is None:
-        return await _monitoring(request).start()
     try:
+        if payload is None:
+            return await _monitoring(request).start()
         return await _monitoring(request).start(packet_limit=payload.packet_limit)
     except NoMonitoringTargetsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -536,7 +548,7 @@ async def dismiss_suggestion(payload: SuggestionAction, request: Request) -> Non
 @router.get("/api/events")
 async def events(
     request: Request,
-    host_id: int | None = None,
+    host_id: Annotated[int | None, Query(ge=1)] = None,
     limit: int = Query(default=200, ge=1, le=EVENTS_MAX_LIMIT),
     target_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> list[dict[str, Any]]:
