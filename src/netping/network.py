@@ -322,7 +322,7 @@ def _ifconfig_address_map() -> dict[str, list[str]]:
     mapped: dict[str, list[str]] = {}
     current: str | None = None
     for line in out.splitlines():
-        header = re.match(r"^([A-Za-z0-9_.:-]+):\s", line)
+        header = re.match(r"^([A-Za-z0-9_.:-]+?):?\s", line)
         if header:
             name = header.group(1)
             mapped.setdefault(name, [])
@@ -330,7 +330,7 @@ def _ifconfig_address_map() -> dict[str, list[str]]:
             continue
         if current is None:
             continue
-        match = re.search(r"\binet\s+([0-9.]+)", line)
+        match = re.search(r"\binet\s+(?:addr:)?([0-9.]+)", line)
         if match and not match.group(1).startswith("255."):
             address = _valid_ipv4(match.group(1))
             if address:
