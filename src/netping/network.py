@@ -268,7 +268,10 @@ def _windows_address_map() -> dict[str, list[str]]:
             if (addr := _valid_ipv4(raw)) is not None
         ]
         if name and addresses:
-            mapped[name] = addresses
+            bucket = mapped.setdefault(name, [])
+            for addr in addresses:
+                if addr not in bucket:
+                    bucket.append(addr)
     return mapped
 
 
