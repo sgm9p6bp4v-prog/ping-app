@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -132,6 +133,23 @@ def validate_group_name(value: str) -> str:
     has_control = any(ord(char) < 32 or ord(char) == 127 for char in value)
     if not value.strip() or len(value) > 80 or has_control:
         raise ValueError("invalid group name")
+    return value
+
+
+def _validate_positive_float(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"{name} must be a positive finite number")
+    return float(value)
+
+
+def _validate_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
     return value
 
 
@@ -260,11 +278,9 @@ class Store:
         flush_max_batch: int = 1000,
     ) -> None:
         self.db_path = db_path
-        self.flush_interval_s = flush_interval_s
-        if flush_max_batch < 1:
-            raise ValueError("flush_max_batch must be positive")
-        self.flush_max_batch = flush_max_batch
-        self._max_buffer = flush_max_batch * 8
+        self.flush_interval_s = _validate_positive_float(flush_interval_s, "flush_interval_s")
+        self.flush_max_batch = _validate_positive_int(flush_max_batch, "flush_max_batch")
+        self._max_buffer = self.flush_max_batch * 8
         self._prefer_events = False
         self._dropped_rows = 0
         self._last_flush: str | None = None
@@ -427,6 +443,9 @@ class Store:
         enabled: bool = True,
         max_hosts: int | None = None,
     ) -> Host:
+        interval_s = _validate_positive_float(interval_s, "interval_s")
+        if max_hosts is not None:
+            max_hosts = _validate_positive_int(max_hosts, "max_hosts")
         async with self._conn() as db:
             if max_hosts is not None:
                 await db.execute("BEGIN IMMEDIATE")
@@ -628,6 +647,8 @@ class Store:
         fields = {k: int(v) if k == "enabled" else v for k, v in fields.items() if k in allowed}
         if not fields:
             return await self.get_host(host_id)
+        if "interval_s" in fields:
+            fields["interval_s"] = _validate_positive_float(fields["interval_s"], "interval_s")
         async with self._conn() as db:
             await db.execute("BEGIN IMMEDIATE")
             async with db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)) as cur:
@@ -691,16 +712,21 @@ class Store:
         limit: int = 10_000,
         target_version: int | None = None,
     ) -> list[dict[str, Any]]:
+        limit = _validate_positive_int(limit, "limit")
+        since_ts = _query_ts(since) if since is not None else None
+        until_ts = _query_ts(until) if until is not None else None
+        if since_ts is not None and until_ts is not None and since_ts > until_ts:
+            raise ValueError("since must not be after until")
         params: list[Any] = [host_id, target_version, host_id]
         sql = ("SELECT ts, rtt_ms, success, error, target_version FROM samples "
                "WHERE host_id = ? AND target_version = "
                "COALESCE(?, (SELECT target_version FROM hosts WHERE id = ?))")
-        if since is not None:
+        if since_ts is not None:
             sql += " AND ts >= ?"
-            params.append(_query_ts(since))
-        if until is not None:
+            params.append(since_ts)
+        if until_ts is not None:
             sql += " AND ts <= ?"
-            params.append(_query_ts(until))
+            params.append(until_ts)
         sql += " ORDER BY ts DESC LIMIT ?"
         params.append(limit)
         async with self._conn() as db, db.execute(sql, params) as cur:
@@ -723,6 +749,7 @@ class Store:
         limit: int = 200,
         target_version: int | None = None,
     ) -> list[dict[str, Any]]:
+        limit = _validate_positive_int(limit, "limit")
         sql = (
             "SELECT e.id, e.host_id, e.ts, e.type, e.message, e.target_version, t.address AS target_address "
             "FROM events e JOIN hosts h ON h.id = e.host_id "
@@ -851,6 +878,8 @@ class Store:
     async def purge(self, *, sample_days: int, event_days: int) -> tuple[int, int]:
         """Delete samples older than ``sample_days`` and events older than
         ``event_days``. Returns ``(samples_deleted, events_deleted)``."""
+        sample_days = _validate_positive_int(sample_days, "sample_days")
+        event_days = _validate_positive_int(event_days, "event_days")
         now = datetime.now(UTC)
         sample_cutoff = (now - timedelta(days=sample_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         event_cutoff = (now - timedelta(days=event_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
