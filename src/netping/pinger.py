@@ -131,6 +131,12 @@ def build_ping_command(
         raise ValueError("timeout_s must be a finite number in (0, 300]")
     interface = _validate_ping_interface(interface)
     source_address = _validate_source_address(source_address)
+    if source_address is not None:
+        try:
+            if ipaddress.ip_address(host).version != ipaddress.ip_address(source_address).version:
+                source_address = None
+        except ValueError:
+            pass
 
     os_name = platform.system()
     timeout_ms = max(1, int(timeout_s * 1000))
