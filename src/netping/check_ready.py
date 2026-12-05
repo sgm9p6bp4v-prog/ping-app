@@ -38,10 +38,13 @@ def readiness_host(bind_host: str) -> str:
 
 def readiness_port(raw_port: str) -> int:
     """Parse and validate PING_PORT in the TCP port range 1..65535."""
-    try:
-        port = int(raw_port)
-    except (TypeError, ValueError):
-        raise ValueError("PING_PORT must be an integer between 1 and 65535") from None
+    if (
+        not isinstance(raw_port, str)
+        or not raw_port.isascii()
+        or not raw_port.isdigit()
+    ):
+        raise ValueError("PING_PORT must be an integer between 1 and 65535")
+    port = int(raw_port)
     if not 1 <= port <= 65535:
         raise ValueError("PING_PORT must be an integer between 1 and 65535")
     return port
