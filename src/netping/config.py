@@ -23,29 +23,29 @@ class Settings(BaseSettings):
 
     # Network
     bind_host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = Field(default=8000, ge=1, le=65535)
     cors_origins: list[str] = Field(default_factory=list)
     proxy_token: SecretStr | None = None
 
     # Storage
     db_path: Path = Path("data/ping.db")
-    sample_retention_days: int = 7
-    event_retention_days: int = 30
+    sample_retention_days: int = Field(default=7, ge=1)
+    event_retention_days: int = Field(default=30, ge=1)
 
     # Pinger
-    max_concurrent_pings: int = 64
-    default_interval_s: float = 1.0
-    ping_timeout_s: float = 2.0
-    slow_threshold_ms: float = 100.0
+    max_concurrent_pings: int = Field(default=64, ge=1, le=1024)
+    default_interval_s: float = Field(default=1.0, ge=0.2, le=60.0, allow_inf_nan=False)
+    ping_timeout_s: float = Field(default=2.0, gt=0.0, le=300.0, allow_inf_nan=False)
+    slow_threshold_ms: float = Field(default=100.0, gt=0.0, allow_inf_nan=False)
 
     # Writer
-    write_flush_interval_s: float = 0.5
+    write_flush_interval_s: float = Field(default=0.5, gt=0.0, le=60.0, allow_inf_nan=False)
     write_flush_max_batch: int = Field(default=1000, ge=1)
 
     # Monitoring lifecycle
     # The server boots PAUSED. API clients without a packet limit keep the
     # legacy duration-based auto-stop; the web UI normally sends packet_limit.
-    monitoring_duration_s: int = 1800  # 30 minutes
+    monitoring_duration_s: int = Field(default=1800, ge=1)  # 30 minutes
 
     # Frontend defaults
     language_default: str = "en"
