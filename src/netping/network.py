@@ -266,7 +266,11 @@ def _windows_address_map() -> dict[str, list[str]]:
     mapped: dict[str, list[str]] = {}
     for item in _windows_ip_configuration():
         name = str(item.get("InterfaceAlias") or "").strip()
-        addresses = _coerce_str_list(item.get("IPv4Address"))
+        addresses = [
+            addr
+            for raw in _coerce_str_list(item.get("IPv4Address"))
+            if (addr := _valid_ipv4(raw)) is not None
+        ]
         if name and addresses:
             mapped[name] = addresses
     return mapped
