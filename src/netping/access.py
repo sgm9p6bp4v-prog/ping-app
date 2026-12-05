@@ -17,15 +17,19 @@ def is_loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
     try:
-        return ip_address(host).is_loopback
+        address = ip_address(host)
     except ValueError:
         return False
+    return address.is_loopback and not getattr(address, "scope_id", None)
 
 
 def parse_origin(value: str) -> Origin | None:
     _, separator, authority = value.partition("://")
-    if not separator or authority.endswith(":") or any(char.isspace() for char in value) or any(
-        char in authority for char in "/?#\\"
+    if (
+        not separator
+        or authority.endswith(":")
+        or any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+        or any(char in authority for char in "/?#\\%")
     ):
         return None
     try:
@@ -33,6 +37,8 @@ def parse_origin(value: str) -> Origin | None:
         if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
             return None
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+        if not 1 <= port <= 65535:
+            return None
     except ValueError:
         return None
     return url.scheme, url.hostname, port
@@ -46,8 +52,16 @@ class AccessBoundary:
     ) -> None:
         self.app = app
         self.proxy_token = proxy_token.encode("ascii") if proxy_token else None
-        self.origins = {parse_origin(origin) for origin in origins}
-        self.public_hosts = {urlsplit(origin).netloc.lower() for origin in origins}
+        validated_origins: set[Origin] = set()
+        public_hosts: set[str] = set()
+        for origin in origins:
+            parsed = parse_origin(origin)
+            if parsed is None:
+                raise ValueError(f"invalid origin: {origin!r}")
+            validated_origins.add(parsed)
+            public_hosts.add(urlsplit(origin).netloc.lower())
+        self.origins = validated_origins
+        self.public_hosts = public_hosts
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
@@ -74,7 +88,11 @@ class AccessBoundary:
         client = scope.get("client")
         local = local_host and client is not None and is_loopback(client[0])
         if scope["type"] == "http" and scope["path"] == "/healthz":
-            return local and scope["method"] in {"GET", "HEAD"}
+            return (
+                local
+                and scope["method"] in {"GET", "HEAD"}
+                and self._browser_allowed(headers, request_origin)
+            )
 
         if self.proxy_token is None:
             if not local:
