@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from http import HTTPStatus
+from http.client import HTTPException
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.error import URLError
@@ -77,7 +78,7 @@ def main(*, check_bind: bool = False) -> int:
                         and details.get("release") == release
                     ):
                         return 0
-        except (URLError, OSError, ValueError):
+        except (URLError, HTTPException, OSError, ValueError):
             pass
         time.sleep(0.25)
     return 1
