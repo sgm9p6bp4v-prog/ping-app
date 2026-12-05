@@ -334,9 +334,12 @@ class Store:
 
     async def close(self) -> None:
         if self._writer_task is not None:
+            task = self._writer_task
             self._stop.set()
-            await self._writer_task
-            self._writer_task = None
+            try:
+                await task
+            finally:
+                self._writer_task = None
         # Bounded by the buffer capacity. On the first failed shutdown write,
         # report the retained backlog instead of silently abandoning it.
         for _ in range(8):
@@ -370,7 +373,7 @@ class Store:
         return {"last_flush": self._last_flush, "backlog": self._backlog(), "dropped": self._dropped_rows}
 
     def start_writer(self) -> None:
-        if self._writer_task is None:
+        if self._writer_task is None or self._writer_task.done():
             self._stop.clear()
             self._writer_task = asyncio.create_task(self._writer_loop(), name="store-writer")
 
