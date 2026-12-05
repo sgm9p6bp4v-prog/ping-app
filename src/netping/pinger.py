@@ -55,6 +55,7 @@ _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)"
     r"(\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
 )
+_SAFE_SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def _has_unsafe_chars(value: str) -> bool:
@@ -65,11 +66,14 @@ def _validate_ping_host(host: str) -> str:
     if not isinstance(host, str) or not host or host.startswith("-") or _has_unsafe_chars(host):
         raise ValueError("invalid ping host")
     try:
-        ipaddress.ip_address(host)
+        addr = ipaddress.ip_address(host)
     except ValueError:
         if _HOSTNAME_RE.fullmatch(host):
             return host
         raise ValueError("invalid ping host") from None
+    scope = getattr(addr, "scope_id", None)
+    if scope and not _SAFE_SCOPE_RE.fullmatch(scope):
+        raise ValueError("invalid ping host")
     return host
 
 
