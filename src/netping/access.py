@@ -51,7 +51,17 @@ class AccessBoundary:
         self, app: ASGIApp, *, proxy_token: str | None, origins: list[str]
     ) -> None:
         self.app = app
-        self.proxy_token = proxy_token.encode("ascii") if proxy_token else None
+        if proxy_token:
+            if (
+                not isinstance(proxy_token, str)
+                or not proxy_token.strip()
+                or not proxy_token.isascii()
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in proxy_token)
+            ):
+                raise ValueError("invalid proxy_token")
+            self.proxy_token = proxy_token.encode("ascii")
+        else:
+            self.proxy_token = None
         validated_origins: set[Origin] = set()
         public_hosts: set[str] = set()
         for origin in origins:
