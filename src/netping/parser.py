@@ -16,6 +16,9 @@ from __future__ import annotations
 import math
 import re
 
+_WINDOWS_RTT_RE = re.compile(r"[Tt]empo[<=](\d+)ms|[Tt]ime[<=](\d+)ms", re.ASCII)
+_UNIX_RTT_RE = re.compile(r"time[<=](\d+(?:\.\d+)?)\s*ms", re.ASCII)
+
 
 def parse_ping_output(output: str, os_name: str) -> dict:
     """Parse ping output for latency and packet loss.
@@ -36,7 +39,7 @@ def parse_ping_output(output: str, os_name: str) -> dict:
 
     if os_name == "Windows":
         # Match "Tempo=XXms" or "time=XXms"
-        match = re.search(r"[Tt]empo[<=](\d+)ms|[Tt]ime[<=](\d+)ms", output)
+        match = _WINDOWS_RTT_RE.search(output)
         rtt_ms = float(match.group(1) or match.group(2)) if match else None
         if rtt_ms is not None and math.isfinite(rtt_ms):
             result["rtt_ms"] = rtt_ms
@@ -49,7 +52,7 @@ def parse_ping_output(output: str, os_name: str) -> dict:
             result["error"] = "No response"
     else:
         # macOS / Linux: "time=12.3 ms"
-        match = re.search(r"time[<=](\d+(?:\.\d+)?)\s*ms", output)
+        match = _UNIX_RTT_RE.search(output)
         rtt_ms = float(match.group(1)) if match else None
         if rtt_ms is not None and math.isfinite(rtt_ms):
             result["rtt_ms"] = rtt_ms
