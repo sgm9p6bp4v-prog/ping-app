@@ -13,6 +13,7 @@ Known limitations (documented in tests):
 
 from __future__ import annotations
 
+import math
 import re
 
 
@@ -29,12 +30,16 @@ def parse_ping_output(output: str, os_name: str) -> dict:
     """
     result: dict = {"rtt_ms": None, "success": False, "error": None}
 
+    if not isinstance(output, str):
+        result["error"] = "No response"
+        return result
+
     if os_name == "Windows":
         # Match "Tempo=XXms" or "time=XXms"
         match = re.search(r"[Tt]empo[<=](\d+)ms|[Tt]ime[<=](\d+)ms", output)
-        if match:
-            rtt = match.group(1) or match.group(2)
-            result["rtt_ms"] = float(rtt)
+        rtt_ms = float(match.group(1) or match.group(2)) if match else None
+        if rtt_ms is not None and math.isfinite(rtt_ms):
+            result["rtt_ms"] = rtt_ms
             result["success"] = True
         elif "host non raggiungibile" in output.lower() or "unreachable" in output.lower():
             result["error"] = "Host unreachable"
@@ -44,9 +49,10 @@ def parse_ping_output(output: str, os_name: str) -> dict:
             result["error"] = "No response"
     else:
         # macOS / Linux: "time=12.3 ms"
-        match = re.search(r"time[<=]([\d.]+)\s*ms", output)
-        if match:
-            result["rtt_ms"] = float(match.group(1))
+        match = re.search(r"time[<=](\d+(?:\.\d+)?)\s*ms", output)
+        rtt_ms = float(match.group(1)) if match else None
+        if rtt_ms is not None and math.isfinite(rtt_ms):
+            result["rtt_ms"] = rtt_ms
             result["success"] = True
         elif "unreachable" in output.lower():
             result["error"] = "Host unreachable"
