@@ -41,42 +41,45 @@ def _existing_regular_files(db: Path) -> tuple[Path, ...]:
 def validate(db: Path) -> None:
     if not db.is_file() or db.is_symlink() or any(os.path.lexists(p) for p in files(db)[1:]):
         raise ValueError("Restore requires a standalone SQLite backup")
-    with closing(sqlite3.connect(db.resolve().as_uri() + "?immutable=1", uri=True)) as conn:
-        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise ValueError("SQLite integrity check failed")
-        if conn.execute("PRAGMA foreign_key_check").fetchone():
-            raise ValueError("SQLite foreign key check failed")
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-        columns_by_table = {}
-        for table, columns in REQUIRED_COLUMNS.items():
-            present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-            if table not in tables or not columns <= present:
-                raise ValueError(f"Missing table or columns in {table}")
-            columns_by_table[table] = present
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?immutable=1", uri=True)) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("SQLite integrity check failed")
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("SQLite foreign key check failed")
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+            columns_by_table = {}
+            for table, columns in REQUIRED_COLUMNS.items():
+                present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if table not in tables or not columns <= present:
+                    raise ValueError(f"Missing table or columns in {table}")
+                columns_by_table[table] = present
 
-        # A legacy backup has no version columns and can be migrated at startup.
-        versioned = {table for table in TARGET_TABLES if "target_version" in columns_by_table[table]}
-        if not versioned and "host_targets" not in tables:
-            return
+            # A legacy backup has no version columns and can be migrated at startup.
+            versioned = {table for table in TARGET_TABLES if "target_version" in columns_by_table[table]}
+            if not versioned and "host_targets" not in tables:
+                return
 
-        target_columns = {row[1] for row in conn.execute("PRAGMA table_info(host_targets)")}
-        if versioned != set(TARGET_TABLES) or "host_targets" not in tables or not TARGET_COLUMNS <= target_columns:
-            raise ValueError("Incomplete SQLite target history schema")
-        if conn.execute("""
-            SELECT 1 FROM hosts h WHERE NOT EXISTS (
-                SELECT 1 FROM host_targets t
-                WHERE t.host_id = h.id AND t.version = h.target_version AND t.address = h.address
-            ) LIMIT 1
-        """).fetchone():
-            raise ValueError("SQLite host has no matching current target")
-        for table in ("samples", "events"):
-            if conn.execute(f"""
-                SELECT 1 FROM {table} m WHERE NOT EXISTS (
+            target_columns = {row[1] for row in conn.execute("PRAGMA table_info(host_targets)")}
+            if versioned != set(TARGET_TABLES) or "host_targets" not in tables or not TARGET_COLUMNS <= target_columns:
+                raise ValueError("Incomplete SQLite target history schema")
+            if conn.execute("""
+                SELECT 1 FROM hosts h WHERE NOT EXISTS (
                     SELECT 1 FROM host_targets t
-                    WHERE t.host_id = m.host_id AND t.version = m.target_version
+                    WHERE t.host_id = h.id AND t.version = h.target_version AND t.address = h.address
                 ) LIMIT 1
             """).fetchone():
-                raise ValueError(f"SQLite {table} contain an unknown target")
+                raise ValueError("SQLite host has no matching current target")
+            for table in ("samples", "events"):
+                if conn.execute(f"""
+                    SELECT 1 FROM {table} m WHERE NOT EXISTS (
+                        SELECT 1 FROM host_targets t
+                        WHERE t.host_id = m.host_id AND t.version = m.target_version
+                    ) LIMIT 1
+                """).fetchone():
+                    raise ValueError(f"SQLite {table} contain an unknown target")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("Invalid SQLite backup") from exc
 
 
 def _sync_directory(path: Path) -> None:
@@ -118,6 +121,8 @@ def _replace_generation(active: Path, staged: Path, workspace: Path) -> None:
 
 def activate(backup: Path, active: Path, rollback: Path) -> None:
     """Operator has stopped the service and owns the target directory."""
+    if active.parent.is_symlink() or rollback.parent.is_symlink():
+        raise ValueError("Parent directory must not be a symlink")
     if backup.resolve() == active.resolve() or rollback.parent.resolve() != active.parent.resolve():
         raise ValueError("Backup must be distinct and rollback must be beside the active DB")
     validate(backup)
@@ -154,6 +159,12 @@ def activate(backup: Path, active: Path, rollback: Path) -> None:
 
 def rollback_to(active: Path, rollback: Path) -> None:
     """Restore the saved generation while both services are stopped."""
+    if active.parent.is_symlink() or rollback.parent.is_symlink():
+        raise ValueError("Parent directory must not be a symlink")
+    if rollback.is_symlink() or not rollback.is_dir():
+        raise ValueError("Rollback directory must be a regular directory")
+    if rollback.parent.resolve() != active.parent.resolve():
+        raise ValueError("Rollback directory must be beside the active DB")
     saved = rollback / active.name
     if not saved.is_file() or saved.is_symlink():
         raise ValueError("Missing rollback database")
