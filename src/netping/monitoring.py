@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -40,6 +41,13 @@ class MonitoringController:
         *,
         duration_s: float = 1800,
     ) -> None:
+        if (
+            isinstance(duration_s, bool)
+            or not isinstance(duration_s, (int, float))
+            or not math.isfinite(duration_s)
+            or duration_s <= 0
+        ):
+            raise ValueError("duration_s must be a finite positive number")
         self.scheduler = scheduler
         self.hub = hub
         self.duration_s = duration_s
@@ -76,7 +84,11 @@ class MonitoringController:
             self._cancel_auto_stop()
             self._run_id += 1
             await self._configure_packet_limit(packet_limit)
-            await self.scheduler.start()
+            try:
+                await self.scheduler.start()
+            except BaseException:
+                self._clear_packet_limit()
+                raise
             self._active = True
             if packet_limit is _UNSET:
                 self._expires_at = datetime.now(UTC) + timedelta(seconds=self.duration_s)
@@ -160,7 +172,7 @@ class MonitoringController:
         if packet_limit is None:
             self._limit_mode = "infinite"
             return
-        if not isinstance(packet_limit, int) or not 1 <= packet_limit <= 1000:
+        if isinstance(packet_limit, bool) or not isinstance(packet_limit, int) or not 1 <= packet_limit <= 1000:
             raise ValueError("packet_limit must be between 1 and 1000")
         disabled = await self.scheduler.store.disabled_group_names()
         hosts = await self.scheduler.store.list_hosts()
