@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
+import math
 import os
 import platform
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -48,6 +51,57 @@ class _OutageState:
     in_outage: bool = False
 
 
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)"
+    r"(\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+)
+
+
+def _has_unsafe_chars(value: str) -> bool:
+    return any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def _validate_ping_host(host: str) -> str:
+    if not isinstance(host, str) or not host or host.startswith("-") or _has_unsafe_chars(host):
+        raise ValueError("invalid ping host")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if _HOSTNAME_RE.fullmatch(host):
+            return host
+        raise ValueError("invalid ping host") from None
+    return host
+
+
+def _validate_ping_interface(interface: str | None) -> str | None:
+    if interface is None:
+        return None
+    if (
+        not isinstance(interface, str)
+        or not interface
+        or interface.startswith("-")
+        or _has_unsafe_chars(interface)
+        or "/" in interface
+        or "\\" in interface
+    ):
+        raise ValueError("invalid ping interface")
+    return interface
+
+
+def _validate_source_address(source_address: str | None) -> str | None:
+    if source_address is None:
+        return None
+    if not isinstance(source_address, str) or not source_address or _has_unsafe_chars(source_address):
+        raise ValueError("invalid ping source_address")
+    try:
+        addr = ipaddress.ip_address(source_address)
+    except ValueError:
+        raise ValueError("invalid ping source_address") from None
+    if getattr(addr, "scope_id", None):
+        raise ValueError("invalid ping source_address")
+    return source_address
+
+
 def build_ping_command(
     host: str,
     *,
@@ -65,6 +119,19 @@ def build_ping_command(
     - **macOS** ``ping -t <seconds>`` total timeout (``-W`` would be ms).
     - **Windows** ``ping -w <milliseconds>`` per-reply timeout.
     """
+    host = _validate_ping_host(host)
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 100:
+        raise ValueError("count must be an integer between 1 and 100")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or not 0 < timeout_s <= 300
+    ):
+        raise ValueError("timeout_s must be a finite number in (0, 300]")
+    interface = _validate_ping_interface(interface)
+    source_address = _validate_source_address(source_address)
+
     os_name = platform.system()
     timeout_ms = max(1, int(timeout_s * 1000))
     seconds = max(1, int(timeout_s))
