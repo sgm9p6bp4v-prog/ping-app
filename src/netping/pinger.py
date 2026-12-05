@@ -281,8 +281,13 @@ class PingScheduler:
     async def start(self) -> None:
         """Start a host_loop for every enabled host whose group is enabled."""
         self._started = True
-        disabled_groups = await self.store.disabled_group_names()
-        for host in await self.store.list_hosts():
+        try:
+            disabled_groups = await self.store.disabled_group_names()
+            hosts = await self.store.list_hosts()
+        except BaseException:
+            self._started = False
+            raise
+        for host in hosts:
             # A concurrent API reconcile may run between `_started = True`
             # and this point (it holds a different lock) and spawn loops
             # already — skip those instead of orphaning their tasks (audit fix).
@@ -380,7 +385,11 @@ class PingScheduler:
             pending = self._retiring.get(host.id, set()).copy()
             if pending:
                 await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
-            self._retiring.pop(host.id, None)
+            group = self._retiring.get(host.id)
+            if group is not None:
+                group.difference_update(pending)
+                if not group:
+                    self._retiring.pop(host.id, None)
             await self._host_loop(host)
 
         self._tasks[host.id] = asyncio.create_task(after_retired(), name=f"ping-host-{host.id}")
@@ -438,7 +447,7 @@ class PingScheduler:
                     state.fail_streak = 0
                 else:
                     state.fail_streak += 1
-                    if state.fail_streak == OUTAGE_THRESHOLD_FAILS and not state.in_outage:
+                    if state.fail_streak >= OUTAGE_THRESHOLD_FAILS and not state.in_outage:
                         why = result.get("error") or "no response"
                         await self._emit_event(
                             host,
