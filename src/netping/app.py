@@ -141,9 +141,11 @@ async def _network_loop(app: FastAPI) -> None:
 
 
 def _read_release_id(path: Path) -> str:
-    if path.is_symlink() or not path.is_file():
+    if not isinstance(path, Path):
         return "source"
     try:
+        if path.is_symlink() or not path.is_file():
+            return "source"
         raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "source"
