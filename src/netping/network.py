@@ -216,9 +216,7 @@ def _interface_address_map() -> dict[str, list[str]]:
         if mapped:
             return mapped
     if os_name == "Darwin":
-        mapped = _darwin_address_map()
-        if mapped:
-            return mapped
+        return _darwin_address_map()
     if os_name == "Windows":
         return _windows_address_map()
     return _ifconfig_address_map()
