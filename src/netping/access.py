@@ -59,7 +59,12 @@ class AccessBoundary:
             if parsed is None:
                 raise ValueError(f"invalid origin: {origin!r}")
             validated_origins.add(parsed)
-            public_hosts.add(urlsplit(origin).netloc.lower())
+            origin_scheme, host, port = parsed
+            host_part = f"[{host}]" if ":" in host else host
+            public_hosts.add(f"{host_part}:{port}")
+            default_port = 443 if origin_scheme == "https" else 80
+            if port == default_port:
+                public_hosts.add(host_part)
         self.origins = validated_origins
         self.public_hosts = public_hosts
 
