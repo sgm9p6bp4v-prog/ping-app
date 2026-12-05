@@ -14,6 +14,8 @@ Origin = tuple[str, str, int]
 
 
 def is_loopback(host: str) -> bool:
+    if not isinstance(host, str):
+        return False
     if host.lower() == "localhost":
         return True
     try:
@@ -24,6 +26,8 @@ def is_loopback(host: str) -> bool:
 
 
 def parse_origin(value: str) -> Origin | None:
+    if not isinstance(value, str):
+        return None
     _, separator, authority = value.partition("://")
     if (
         not separator
