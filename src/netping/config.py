@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     # Monitoring lifecycle
     # The server boots PAUSED. API clients without a packet limit keep the
     # legacy duration-based auto-stop; the web UI normally sends packet_limit.
-    monitoring_duration_s: int = Field(default=1800, ge=1)  # 30 minutes
+    monitoring_duration_s: int = Field(default=1800, ge=1, le=86400 * 365)  # 30 minutes
 
     # Frontend defaults
     language_default: str = "en"
