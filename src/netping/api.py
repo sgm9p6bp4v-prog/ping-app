@@ -437,11 +437,12 @@ async def patch_group(name: str, payload: GroupPatch, request: Request) -> dict[
             raise HTTPException(status_code=code, detail=str(exc)) from exc
         if g is None:
             raise HTTPException(status_code=404, detail="group not found")
-        await _hub(request).broadcast({
-            "type": "group_renamed", "old_name": name, "group": g.to_dict(),
-        })
-        await _reconcile(request)
-        name = g.name
+        if g.name != name:
+            await _hub(request).broadcast({
+                "type": "group_renamed", "old_name": name, "group": g.to_dict(),
+            })
+            await _reconcile(request)
+            name = g.name
     if fields:
         try:
             g = await _store(request).update_group(name, **fields)
