@@ -848,7 +848,6 @@ class Store:
                 await self._on_flush_failure()
                 return
             if dropped:
-                self._dropped_rows += dropped
                 logging.getLogger(__name__).warning(
                     "flush hit FK violations; dropped %d orphaned rows, kept %d",
                     dropped, len(samples) + len(events) - dropped,
