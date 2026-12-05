@@ -480,6 +480,7 @@ class PingScheduler:
                             timeout=0.5,
                         )
             except asyncio.CancelledError:
+                attempted = False
                 raise
             except Exception:
                 # Keep the loop alive, but surface systematic failures
