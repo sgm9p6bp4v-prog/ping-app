@@ -67,12 +67,26 @@ def _validate_address(value: str) -> str:
     raise ValueError(f"address {value!r} is neither a valid IP nor hostname")
 
 
+def _validate_host_name(value: str) -> str:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise ValueError("host name must not contain control characters")
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("host name must not be empty")
+    return stripped
+
+
 class HostIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     address: str = Field(min_length=1, max_length=253)
     group_name: str = Field(default="default", min_length=1, max_length=80)
     interval_s: float = Field(default=1.0, ge=0.2, le=60.0)
     enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _validate_host_name(v)
 
     @field_validator("address")
     @classmethod
@@ -91,6 +105,11 @@ class HostPatch(BaseModel):
     group_name: str | None = Field(default=None, min_length=1, max_length=80)
     interval_s: float | None = Field(default=None, ge=0.2, le=60.0)
     enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_host_name(v)
 
     @field_validator("address")
     @classmethod
@@ -286,6 +305,11 @@ async def history(
     limit: int = Query(default=10_000, ge=1, le=HISTORY_MAX_LIMIT),
     target_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> dict[str, Any]:
+    if since is not None and until is not None:
+        since_cmp = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+        until_cmp = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
+        if until_cmp < since_cmp:
+            raise HTTPException(status_code=422, detail="until must not be earlier than since")
     store = _store(request)
     host = await store.get_host(host_id)
     if host is None:
@@ -334,6 +358,11 @@ class SuggestionAction(BaseModel):
     host_id: int = Field(ge=1)
     group_name: str = Field(min_length=1, max_length=80)
 
+    @field_validator("group_name")
+    @classmethod
+    def _group(cls, value: str) -> str:
+        return validate_group_name(value)
+
 
 async def _compute_suggestions(store: Store) -> list[dict[str, Any]]:
     """For each host whose IP falls in some other group's CIDR, surface a
@@ -346,11 +375,17 @@ async def _compute_suggestions(store: Store) -> list[dict[str, Any]]:
     dismissed = await store.list_dismissed()
     if not cidrs_per_group:
         return []
-    # Pre-parse CIDR networks.
-    nets_per_group = {
-        g: [ipaddress.ip_network(c, strict=False) for c in cs]
-        for g, cs in cidrs_per_group.items()
-    }
+    # Pre-parse CIDR networks, skipping malformed stored entries.
+    nets_per_group: dict[str, list[ipaddress.IPv4Network | ipaddress.IPv6Network]] = {}
+    for g, cs in cidrs_per_group.items():
+        parsed_nets = []
+        for c in cs:
+            try:
+                parsed_nets.append(ipaddress.ip_network(c, strict=False))
+            except ValueError:
+                continue
+        if parsed_nets:
+            nets_per_group[g] = parsed_nets
     out: list[dict[str, Any]] = []
     for h in hosts:
         try:
