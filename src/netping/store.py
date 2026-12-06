@@ -459,6 +459,8 @@ class Store:
         max_hosts: int | None = None,
     ) -> Host:
         interval_s = _validate_positive_float(interval_s, "interval_s")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
         if max_hosts is not None:
             max_hosts = _validate_positive_int(max_hosts, "max_hosts")
         async with self._conn() as db:
