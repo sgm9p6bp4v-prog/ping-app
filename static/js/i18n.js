@@ -23,7 +23,11 @@ export async function loadLang(lang) {
   currentLang = lang;
   document.documentElement.lang = lang;
   applyDict();
-  localStorage.setItem("netping.lang", lang);
+  try {
+    localStorage.setItem("netping.lang", lang);
+  } catch (_) {
+    // Storage may be unavailable (e.g. private browsing or quota exceeded).
+  }
   return lang;
 }
 
