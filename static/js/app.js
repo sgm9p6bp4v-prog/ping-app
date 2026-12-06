@@ -25,17 +25,33 @@ import { initPingSettings } from "./ping-settings.js";
 import { initDesignExamples } from "./design-examples.js";
 import { initNetworkInterface, onNetworkSnapshot, refreshNetworkInterface } from "./network-interface.js";
 
+function getStoredValue(key) {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function setStoredValue(key, value) {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch (_) {
+    // Storage may be unavailable (e.g. private browsing or quota exceeded).
+  }
+}
+
 // ---- theme ------------------------------------------------------------------
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  localStorage.setItem("netping.theme", theme);
+  setStoredValue("netping.theme", theme);
   document.getElementById("theme-light").setAttribute("aria-pressed", theme === "light");
   document.getElementById("theme-dark").setAttribute("aria-pressed", theme === "dark");
 }
 document.getElementById("theme-light").addEventListener("click", () => setTheme("light"));
 document.getElementById("theme-dark").addEventListener("click", () => setTheme("dark"));
-setTheme(localStorage.getItem("netping.theme") ?? "light");
+setTheme(getStoredValue("netping.theme") ?? "light");
 initDesignExamples();
 
 // ---- footer / server info ---------------------------------------------------
@@ -166,7 +182,7 @@ function setView(mode) {
   setViewMode(mode);
   document.getElementById("view-groups").setAttribute("aria-pressed", mode === "groups");
   document.getElementById("view-ip").setAttribute("aria-pressed", mode === "ip");
-  localStorage.setItem("netping.view", mode);
+  setStoredValue("netping.view", mode);
   renderDashboard();
   enhanceMotion();
 }
@@ -201,7 +217,7 @@ Store.subscribe((reason = "sample") => {
   // A partial bootstrap failure must not leave a dead dashboard:
   // always connect the WS at the end, even if a setup step threw.
   try {
-    const lang = localStorage.getItem("netping.lang") ?? "en";
+    const lang = getStoredValue("netping.lang") ?? "en";
     await loadLang(lang);
     initLangButtons(() => {
       // re-render with new strings (label only — not a connection event)
@@ -222,7 +238,7 @@ Store.subscribe((reason = "sample") => {
     if (initialHostMatch) openDrill(Number(initialHostMatch[1]));
     await monitoring.init();
     await refreshSuggestions();
-    setView(localStorage.getItem("netping.view") === "ip" ? "ip" : "groups");
+    setView(getStoredValue("netping.view") === "ip" ? "ip" : "groups");
     initPingSettings();
     initMotion();
   } catch (e) {
