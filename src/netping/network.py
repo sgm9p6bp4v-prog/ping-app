@@ -159,7 +159,8 @@ def detect_default_interface() -> str | None:
         return match.group(1) if match else None
     if os_name == "Windows":
         for item in _windows_ip_configuration():
-            name = str(item.get("InterfaceAlias") or "").strip()
+            raw_name = item.get("InterfaceAlias")
+            name = raw_name.strip() if isinstance(raw_name, str) else ""
             gateways = _coerce_str_list(item.get("DefaultGateway"))
             if name and gateways:
                 return name
