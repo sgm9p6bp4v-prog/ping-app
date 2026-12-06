@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import __version__, network
 from .monitoring import NoMonitoringTargetsError
+from .pinger import _SAFE_SCOPE_RE
 from .store import Host, HostCapacityError, Store, validate_group_name
 from .ws import WebSocketHub
 
@@ -62,9 +63,9 @@ def _validate_address(value: str) -> str:
             return v
     else:
         if isinstance(address, ipaddress.IPv6Address) and (
-            (scope := address.scope_id) and (not scope.isprintable() or any(c.isspace() for c in scope))
+            (scope := address.scope_id) and not _SAFE_SCOPE_RE.fullmatch(scope)
         ):
-            raise ValueError("IPv6 scope must not contain whitespace or control characters")
+            raise ValueError("IPv6 scope must be a valid interface identifier")
         return v
     raise ValueError(f"address {value!r} is neither a valid IP nor hostname")
 
