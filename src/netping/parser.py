@@ -61,6 +61,11 @@ def parse_ping_output(output: str, os_name: str) -> dict:
         if rtt_ms is not None and math.isfinite(rtt_ms):
             result["rtt_ms"] = rtt_ms
             result["success"] = True
+        elif re.search(
+            r"\b\d+ packets transmitted,\s*[1-9]\d* packets received,\s*0(?:\.0+)?% packet loss\b",
+            output,
+        ):
+            result["success"] = True
         elif "unreachable" in output.lower():
             result["error"] = "Host unreachable"
         elif "timeout" in output.lower() or "no answer" in output.lower():
