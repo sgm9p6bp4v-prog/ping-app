@@ -188,7 +188,12 @@ def _query_ts(dt: datetime) -> str:
     interpret them as server-local time and skew the window (audit fix)."""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    try:
+        dt = dt.astimezone(UTC)
+    except OverflowError:
+        boundary = datetime.min if dt.utcoffset() > timedelta(0) else datetime.max
+        dt = boundary.replace(tzinfo=UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class HostCapacityError(ValueError):
