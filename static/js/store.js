@@ -144,7 +144,7 @@ function emptyStats() {
 }
 
 function recomputeStats(samples) {
-  const rtts = samples.filter((s) => s.success && s.rtt_ms != null).map((s) => s.rtt_ms);
+  const rtts = samples.filter((s) => s.success && Number.isFinite(s.rtt_ms)).map((s) => s.rtt_ms);
   const sent = samples.length;
   const failed = samples.filter((s) => !s.success).length;
   return {
