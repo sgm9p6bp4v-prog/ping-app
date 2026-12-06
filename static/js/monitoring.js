@@ -123,6 +123,10 @@ function tick() {
     return;
   }
   const remainingMs = new Date(state.expires_at).getTime() - Date.now();
+  if (!Number.isFinite(remainingMs)) {
+    countdownEl.textContent = "";
+    return;
+  }
   if (remainingMs <= 0) {
     countdownEl.textContent = "00:00";
     return;
