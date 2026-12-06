@@ -233,7 +233,9 @@ def _linux_address_map() -> dict[str, list[str]]:
         if not address:
             continue
         name = match.group(1).split("@", 1)[0]
-        mapped.setdefault(name, []).append(address)
+        bucket = mapped.setdefault(name, [])
+        if address not in bucket:
+            bucket.append(address)
     return mapped
 
 
