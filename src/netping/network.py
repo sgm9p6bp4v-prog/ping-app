@@ -251,7 +251,9 @@ def _darwin_address_map() -> dict[str, list[str]]:
         out = _run(["ipconfig", "getifaddr", name])
         address = _valid_ipv4(out.strip())
         if address:
-            mapped.setdefault(name, []).append(address)
+            bucket = mapped.setdefault(name, [])
+            if address not in bucket:
+                bucket.append(address)
     fallback = _ifconfig_address_map()
     for name, addresses in fallback.items():
         for address in addresses:
