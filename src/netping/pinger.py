@@ -327,7 +327,7 @@ class PingScheduler:
     def set_ping_interface(
         self, interface: str | None, *, source_address: str | None = None
     ) -> None:
-        validated_interface = _validate_ping_interface(interface or None)
+        validated_interface = _validate_ping_interface(None if interface == "" else interface)
         validated_source = _validate_source_address(source_address if validated_interface else None)
         binding = (validated_interface, validated_source)
         if binding != (self.ping_interface, self.ping_source_address):
