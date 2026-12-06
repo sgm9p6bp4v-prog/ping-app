@@ -6,8 +6,10 @@ export function connect({ url, onMessage, onState }) {
   let backoff = 250;
   let stopped = false;
   let openedAt = 0;
+  let reconnectTimer = null;
 
   function open() {
+    if (stopped) return;
     onState("disconnected");
     ws = new WebSocket(url);
     ws.addEventListener("open", () => {
@@ -36,13 +38,23 @@ export function connect({ url, onMessage, onState }) {
 
   function scheduleReopen() {
     const jitter = Math.random() * backoff;
-    setTimeout(open, backoff + jitter);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      open();
+    }, backoff + jitter);
     backoff = Math.min(backoff * 2, 10000);
   }
 
   open();
 
   return {
-    stop() { stopped = true; if (ws) ws.close(); },
+    stop() {
+      stopped = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) ws.close();
+    },
   };
 }
