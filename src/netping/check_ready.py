@@ -29,9 +29,11 @@ def readiness_host(bind_host: str) -> str:
         address = ip_address(bind_host)
     except ValueError:
         raise ValueError(UNSUPPORTED_BIND) from None
+    if getattr(address, "scope_id", None):
+        raise ValueError(UNSUPPORTED_BIND)
     if address.is_unspecified:
         return "127.0.0.1" if address.version == 4 else "[::1]"
-    if not address.is_loopback or getattr(address, "scope_id", None):
+    if not address.is_loopback:
         raise ValueError(UNSUPPORTED_BIND)
     return str(address) if address.version == 4 else f"[{address}]"
 
