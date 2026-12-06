@@ -46,7 +46,10 @@ def readiness_port(raw_port: str) -> int:
         or not raw_port.isdigit()
     ):
         raise ValueError("PING_PORT must be an integer between 1 and 65535")
-    port = int(raw_port)
+    normalized_port = raw_port.lstrip("0") or "0"
+    if len(normalized_port) > 5:
+        raise ValueError("PING_PORT must be an integer between 1 and 65535")
+    port = int(normalized_port)
     if not 1 <= port <= 65535:
         raise ValueError("PING_PORT must be an integer between 1 and 65535")
     return port
