@@ -338,7 +338,7 @@ def _ifconfig_address_map() -> dict[str, list[str]]:
         match = re.search(r"\binet\s+(?:addr:)?([0-9.]+)", line)
         if match and not match.group(1).startswith("255."):
             address = _valid_ipv4(match.group(1))
-            if address:
+            if address and address not in mapped[current]:
                 mapped[current].append(address)
     return {name: addresses for name, addresses in mapped.items() if addresses}
 
