@@ -227,7 +227,7 @@ def _linux_address_map() -> dict[str, list[str]]:
     out = _run(["ip", "-o", "-4", "addr", "show"])
     mapped: dict[str, list[str]] = {}
     for line in out.splitlines():
-        match = re.search(r"^\d+:\s+([^:\s]+).*?\binet\s+([0-9.]+)(?:/|\s|$)", line)
+        match = re.search(r"^\d+:\s+(\S+).*?\binet\s+([0-9.]+)(?:/|\s|$)", line)
         if not match:
             continue
         address = _valid_ipv4(match.group(2))
