@@ -22,6 +22,14 @@ function getStoredValue(key) {
   }
 }
 
+function setStoredValue(key, value) {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch (_) {
+    // Storage may be unavailable (e.g. private browsing or quota exceeded).
+  }
+}
+
 export function getPacketLimit() {
   const input = globalThis.document?.getElementById("hero-packets");
   return parsePacketLimit(input?.value ?? getStoredValue(PACKETS_KEY));
@@ -36,15 +44,15 @@ export function initPingSettings() {
 
   // Restore persisted settings; fall back to the defaults only when the
   // keys are absent so user choices survive a reload.
-  const storedInterval = localStorage.getItem(INTERVAL_KEY);
-  const storedPackets = localStorage.getItem(PACKETS_KEY);
+  const storedInterval = getStoredValue(INTERVAL_KEY);
+  const storedPackets = getStoredValue(PACKETS_KEY);
   intervalInput.value = storedInterval !== null ? clampNumber(storedInterval, 1, 0.2, 60) : 1;
   packetsInput.value = storedPackets !== null ? formatPacketLimit(storedPackets) : 10;
   fitHeroInput(intervalInput);
   fitHeroInput(packetsInput);
 
   intervalInput.addEventListener("input", () => {
-    localStorage.setItem(INTERVAL_KEY, intervalInput.value);
+    setStoredValue(INTERVAL_KEY, intervalInput.value);
     fitHeroInput(intervalInput);
   });
   intervalInput.addEventListener("keydown", (ev) => {
@@ -58,7 +66,7 @@ export function initPingSettings() {
       packetsInput.value = PACKET_INFINITY;
       packetsInput.select();
     }
-    localStorage.setItem(PACKETS_KEY, packetsInput.value);
+    setStoredValue(PACKETS_KEY, packetsInput.value);
     fitHeroInput(packetsInput);
   });
   packetsInput.addEventListener("keydown", (ev) => {
@@ -69,12 +77,12 @@ export function initPingSettings() {
   });
   intervalInput.addEventListener("blur", () => {
     intervalInput.value = clampNumber(intervalInput.value, 1, 0.2, 60);
-    localStorage.setItem(INTERVAL_KEY, intervalInput.value);
+    setStoredValue(INTERVAL_KEY, intervalInput.value);
     fitHeroInput(intervalInput);
   });
   packetsInput.addEventListener("blur", () => {
     packetsInput.value = formatPacketLimit(packetsInput.value);
-    localStorage.setItem(PACKETS_KEY, packetsInput.value);
+    setStoredValue(PACKETS_KEY, packetsInput.value);
     fitHeroInput(packetsInput);
   });
 
@@ -85,7 +93,7 @@ async function applyIntervalToHosts(input, button, output) {
   if (button.disabled) return;
   const interval = clampNumber(input.value, 1, 0.2, 60);
   input.value = interval;
-  localStorage.setItem(INTERVAL_KEY, interval);
+  setStoredValue(INTERVAL_KEY, interval);
   fitHeroInput(input);
   const hosts = [...Store.hosts.values()].filter((host) => host.interval_s !== interval);
   if (hosts.length === 0) {
