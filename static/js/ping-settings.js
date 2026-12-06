@@ -9,9 +9,17 @@ const PACKET_MAX = 1000;
 
 export function getPingDefaults() {
   return {
-    interval: clampNumber(localStorage.getItem(INTERVAL_KEY), 1, 0.2, 60),
-    packets: parsePacketLimit(localStorage.getItem(PACKETS_KEY)),
+    interval: clampNumber(getStoredValue(INTERVAL_KEY), 1, 0.2, 60),
+    packets: parsePacketLimit(getStoredValue(PACKETS_KEY)),
   };
+}
+
+function getStoredValue(key) {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch (_) {
+    return null;
+  }
 }
 
 export function getPacketLimit() {
