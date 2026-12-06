@@ -670,7 +670,7 @@ function groupBubbleStyle({ col, row, span, hostCount, maxHosts, index }) {
 }
 
 function rttHtml(rtt, status) {
-  if (rtt == null) return "—";
+  if (!Number.isFinite(rtt)) return "—";
   const v = rtt.toFixed(1);
   const unit = `<small style="font-size:0.5em;color:var(--muted);margin-left:4px;">ms</small>`;
   return `${v}${unit}`;
