@@ -42,10 +42,16 @@ class MonitoringController:
         *,
         duration_s: float = 1800,
     ) -> None:
+        finite_duration = False
+        if isinstance(duration_s, (int, float)) and not isinstance(duration_s, bool):
+            try:
+                finite_duration = math.isfinite(duration_s)
+            except OverflowError:
+                pass
         if (
             isinstance(duration_s, bool)
             or not isinstance(duration_s, (int, float))
-            or not math.isfinite(duration_s)
+            or not finite_duration
             or duration_s <= 0
             or duration_s > _MAX_DURATION_S
         ):
