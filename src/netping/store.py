@@ -787,6 +787,8 @@ class Store:
         target_version: int | None = None,
     ) -> list[dict[str, Any]]:
         limit = _validate_positive_int(limit, "limit")
+        if target_version is not None:
+            target_version = _validate_positive_int(target_version, "target_version")
         sql = (
             "SELECT e.id, e.host_id, e.ts, e.type, e.message, e.target_version, t.address AS target_address "
             "FROM events e JOIN hosts h ON h.id = e.host_id "
