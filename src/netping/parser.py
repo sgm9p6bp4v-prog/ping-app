@@ -46,7 +46,11 @@ def parse_ping_output(output: str, os_name: str) -> dict:
             result["success"] = True
         elif "host non raggiungibile" in output.lower() or "unreachable" in output.lower():
             result["error"] = "Host unreachable"
-        elif "timeout" in output.lower() or re.search(r"\bscadut[oa]\b", output.lower()):
+        elif (
+            "timeout" in output.lower()
+            or "timed out" in output.lower()
+            or re.search(r"\bscadut[oa]\b", output.lower())
+        ):
             result["error"] = "Request timed out"
         else:
             result["error"] = "No response"
