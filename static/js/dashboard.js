@@ -119,6 +119,11 @@ function parseIp(addr) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
   if (!m) return null;
   const [_, a, b, c, d] = m;
+  if (
+    [a, b, c, d].some(
+      (octet) => Number(octet) > 255 || (octet.length > 1 && octet.startsWith("0"))
+    )
+  ) return null;
   return ((+a) << 24 >>> 0) + ((+b) << 16) + ((+c) << 8) + (+d);
 }
 
