@@ -32,7 +32,7 @@ export async function loadLang(lang) {
 }
 
 export function t(key, fallback) {
-  return dict[key] ?? fallback ?? key;
+  return (Object.hasOwn(dict, key) ? dict[key] : undefined) ?? fallback ?? key;
 }
 
 export function getLang() {
@@ -42,7 +42,7 @@ export function getLang() {
 function applyDict() {
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const key = el.getAttribute("data-i18n");
-    const value = dict[key];
+    const value = Object.hasOwn(dict, key) ? dict[key] : undefined;
     if (value !== undefined) el.textContent = value;
   });
 }
