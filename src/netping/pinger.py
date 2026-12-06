@@ -62,6 +62,13 @@ def _has_unsafe_chars(value: str) -> bool:
     return any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in value)
 
 
+def _is_finite_number(value: int | float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _validate_ping_host(host: str) -> str:
     if not isinstance(host, str) or not host or host.startswith("-") or _has_unsafe_chars(host):
         raise ValueError("invalid ping host")
@@ -129,7 +136,7 @@ def build_ping_command(
     if (
         isinstance(timeout_s, bool)
         or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
+        or not _is_finite_number(timeout_s)
         or not 0 < timeout_s <= 300
     ):
         raise ValueError("timeout_s must be a finite number in (0, 300]")
@@ -257,7 +264,7 @@ class PingScheduler:
         if (
             isinstance(timeout_s, bool)
             or not isinstance(timeout_s, (int, float))
-            or not math.isfinite(timeout_s)
+            or not _is_finite_number(timeout_s)
             or not 0 < timeout_s <= 300
         ):
             raise ValueError("timeout_s must be a finite number in (0, 300]")
