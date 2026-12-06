@@ -17,7 +17,7 @@ import math
 import re
 
 _WINDOWS_RTT_RE = re.compile(r"(?:[Tt]empo|[Zz]eit)[<=](\d+)ms|[Tt]ime[<=](\d+)ms", re.ASCII)
-_UNIX_RTT_RE = re.compile(r"time[<=](\d+(?:\.\d+)?)\s*ms", re.ASCII)
+_UNIX_RTT_RE = re.compile(r"(?:time|tempo)[<=](\d+(?:\.\d+)?)\s*ms", re.ASCII)
 
 
 def parse_ping_output(output: str, os_name: str) -> dict:
