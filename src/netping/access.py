@@ -55,7 +55,7 @@ class AccessBoundary:
         self, app: ASGIApp, *, proxy_token: str | None, origins: list[str]
     ) -> None:
         self.app = app
-        if proxy_token:
+        if proxy_token is not None and proxy_token != "":
             if (
                 not isinstance(proxy_token, str)
                 or not proxy_token.strip()
