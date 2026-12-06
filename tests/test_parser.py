@@ -116,7 +116,7 @@ class TestKnownBugs:
         out = "Richiesta scaduta.\n"
         r = parse_ping_output(out, "Windows")
         assert r["success"] is False
-        assert r["error"] == "No response"  # ← bug; should be "Request timed out"
+        assert r["error"] == "Request timed out"
 
 
 # --- Windows branch (synthetic, no real captures) -----------------------------
