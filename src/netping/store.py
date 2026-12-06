@@ -748,6 +748,8 @@ class Store:
         target_version: int | None = None,
     ) -> list[dict[str, Any]]:
         limit = _validate_positive_int(limit, "limit")
+        if target_version is not None:
+            target_version = _validate_positive_int(target_version, "target_version")
         since_ts = _query_ts(since) if since is not None else None
         until_ts = _query_ts(until) if until is not None else None
         if since_ts is not None and until_ts is not None and since_ts > until_ts:
