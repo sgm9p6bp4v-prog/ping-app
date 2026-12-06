@@ -132,7 +132,9 @@ function formatPacketLimit(value) {
 }
 
 function clampNumber(value, fallback, min, max) {
-  const n = Number(String(value).replace(",", "."));
+  const raw = String(value ?? "").trim();
+  if (raw === "") return fallback;
+  const n = Number(raw.replace(",", "."));
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
 }
