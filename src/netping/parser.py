@@ -62,7 +62,7 @@ def parse_ping_output(output: str, os_name: str) -> dict:
             result["rtt_ms"] = rtt_ms
             result["success"] = True
         elif re.search(
-            r"\b\d+ packets transmitted,\s*[1-9]\d* packets received,\s*0(?:\.0+)?% packet loss\b",
+            r"\b\d+ packets transmitted,\s*[1-9]\d* (?:packets )?received,\s*0(?:\.0+)?% packet loss\b",
             output,
         ):
             result["success"] = True
