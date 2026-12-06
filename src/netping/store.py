@@ -673,9 +673,13 @@ class Store:
 
     async def update_host(self, host_id: int, **fields: Any) -> Host | None:
         allowed = {"name", "address", "group_name", "interval_s", "enabled"}
-        fields = {k: int(v) if k == "enabled" else v for k, v in fields.items() if k in allowed}
+        fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return await self.get_host(host_id)
+        if "enabled" in fields:
+            if not isinstance(fields["enabled"], bool):
+                raise ValueError("enabled must be a boolean")
+            fields["enabled"] = int(fields["enabled"])
         if "interval_s" in fields:
             fields["interval_s"] = _validate_positive_float(fields["interval_s"], "interval_s")
         async with self._conn() as db:
