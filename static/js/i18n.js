@@ -14,7 +14,8 @@ export async function loadLang(lang) {
   // fall back to an empty dict — t() already falls back to the key.
   try {
     const res = await fetch(`/i18n/${lang}.json`, { cache: "no-cache" });
-    dict = res.ok ? await res.json() : {};
+    const parsed = res.ok ? await res.json() : {};
+    dict = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch (e) {
     console.warn(`i18n: failed to load ${lang}`, e);
     dict = {};
