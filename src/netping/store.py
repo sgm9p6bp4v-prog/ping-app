@@ -196,6 +196,14 @@ def _query_ts(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _retention_cutoff(now: datetime, days: int) -> str:
+    try:
+        cutoff = now - timedelta(days=days)
+    except OverflowError:
+        cutoff = datetime.min.replace(tzinfo=UTC)
+    return cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 class HostCapacityError(ValueError):
     """The configured host roster is full."""
 
@@ -925,8 +933,8 @@ class Store:
         sample_days = _validate_positive_int(sample_days, "sample_days")
         event_days = _validate_positive_int(event_days, "event_days")
         now = datetime.now(UTC)
-        sample_cutoff = (now - timedelta(days=sample_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        event_cutoff = (now - timedelta(days=event_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        sample_cutoff = _retention_cutoff(now, sample_days)
+        event_cutoff = _retention_cutoff(now, event_days)
         deleted_samples = await self._purge_table("samples", sample_cutoff)
         deleted_events = await self._purge_table("events", event_cutoff)
         return deleted_samples, deleted_events
