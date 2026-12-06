@@ -23,8 +23,8 @@ function getStoredValue(key) {
 }
 
 export function getPacketLimit() {
-  const input = document.getElementById("hero-packets");
-  return parsePacketLimit(input?.value ?? localStorage.getItem(PACKETS_KEY));
+  const input = globalThis.document?.getElementById("hero-packets");
+  return parsePacketLimit(input?.value ?? getStoredValue(PACKETS_KEY));
 }
 
 export function initPingSettings() {
