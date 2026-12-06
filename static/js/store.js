@@ -184,7 +184,7 @@ function groupChanged(prev, next) {
     if (prev[k] !== next[k]) return true;
   }
   for (const k of Object.keys(next)) {
-    if (!(k in prev)) return true;
+    if (!Object.hasOwn(prev, k)) return true;
   }
   return false;
 }
