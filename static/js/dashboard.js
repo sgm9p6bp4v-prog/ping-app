@@ -149,7 +149,7 @@ function renderDashboardMetrics(counts) {
     sent += entry.stats.sent;
     failed += entry.stats.failed;
     for (const sample of entry.samples) {
-      if (sample.success && sample.rtt_ms != null) {
+      if (sample.success && Number.isFinite(sample.rtt_ms)) {
         rttSum += sample.rtt_ms;
         rttCount += 1;
       }
