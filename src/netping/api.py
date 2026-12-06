@@ -141,8 +141,8 @@ class NetworkInterfacePatch(BaseModel):
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
             raise ValueError("network interface name must not contain control characters")
         stripped = value.strip()
-        if not stripped:
-            raise ValueError("network interface name must not be empty")
+        if not stripped or stripped.startswith("-"):
+            raise ValueError("network interface name must not be empty or start with '-'")
         return stripped
 
 
