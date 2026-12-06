@@ -331,7 +331,7 @@ def _ifconfig_address_map() -> dict[str, list[str]]:
     mapped: dict[str, list[str]] = {}
     current: str | None = None
     for line in out.splitlines():
-        header = re.match(r"^([A-Za-z0-9_.:-]+?):?\s", line)
+        header = re.match(r"^([A-Za-z0-9_.:+-]+?):?\s", line)
         if header:
             name = header.group(1)
             mapped.setdefault(name, [])
